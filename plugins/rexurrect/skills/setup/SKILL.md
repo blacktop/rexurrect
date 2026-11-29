@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Configure the rexurrect plugin for explicit Codex or Claude Code conversation recovery in Rex, preserving the user's existing agent launch setup.
+description: Configure the rexurrect plugin for explicit Codex, Claude Code, or Antigravity CLI conversation recovery in Rex, preserving the user's existing agent launch setup.
 ---
 
 Help the user complete the integration described in [the package README](../../README.md).
@@ -19,12 +19,13 @@ not install rexurrect's binary or automatic job.
    Preserve that setup and its argument vector. Do not invent launchers for
    agents the user does not run.
 3. When the user authorizes shell integration, install
-   `shell/rexurrect-launch` on PATH, then route `codex` and `claude` through
-   it: `shell/rexurrect.sh` for bash or zsh, `shell/codex.fish` and
-   `shell/claude.fish` for fish. If a function for that agent already exists,
-   replace only its final launch with the matching `rexurrect-launch` line and
-   pass the function's own name as the harness. A different executable goes in
-   `REXURRECT_CODEX` or `REXURRECT_CLAUDE`, never into an edited copy of the
+   `shell/rexurrect-launch` on PATH, then route `codex`, `claude`, and `agy`
+   through it: `shell/rexurrect.sh` for bash or zsh, `shell/codex.fish`,
+   `shell/claude.fish`, and `shell/agy.fish` for fish. If a function for that
+   agent already exists, replace only its final launch with the matching
+   `rexurrect-launch` line and pass the function's own name as the harness. A
+   different executable goes in `REXURRECT_CODEX`, `REXURRECT_CLAUDE`, or
+   `REXURRECT_AGY`, never into an edited copy of the
    launcher. Do not use `exec`; the launcher needs to perform cleanup after the
    process returns. Reload the shell before checking receipts.
 4. Explain the hook review and trust flow. For Codex, start `codex --no-daemon`
@@ -33,7 +34,8 @@ not install rexurrect's binary or automatic job.
    settings as part of setup. Migrating a thread still held by that daemon
    needs separate user direction. Remove only an older rexurrect hook when the
    user chooses to replace it; preserve Rex's own hooks and unrelated entries.
-   Never copy trust hashes or bypass hook trust.
+   Never copy trust hashes or bypass hook trust. agy runs an installed
+   plugin's hooks without a review step; `/hooks` in its TUI lists them.
 5. Have the user launch a fresh conversation through the launcher in a Rex
    pane. Run the packaged `status` skill to verify the receipt's host, command, Rex
    block, and conversation UUID, then confirm a normal exit clears it. Check

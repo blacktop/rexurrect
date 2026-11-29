@@ -773,7 +773,7 @@ are still read. The array has at most 1024 entries; the file is limited to
 ```
 
 The key is the full Rex `session:UUID` and `block:UUID` pair. `host` is the
-agent type, `codex`, `claude`, or `omp`, and selects the resume syntax.
+agent type, `codex`, `claude`, `omp`, or `agy`, and selects the resume syntax.
 `command` is the exact command name the launcher was started as and the word
 rexurrect types; it matches `[A-Za-z_][A-Za-z0-9_.-]{0,63}`, so it is a bare
 word with no spaces, metacharacters, or leading dash. Reserved shell words are
@@ -815,11 +815,13 @@ that field was not recorded.
 | `claude` | `NAME --resume UUID --model M --effort E` |
 | `codex` | `NAME resume UUID -m M -c model_reasoning_effort="E"` |
 | `omp` | `NAME --resume UUID` (no model or effort) |
+| `agy` | `NAME --conversation UUID --model M` (no effort: agy model IDs such as `gemini-4-neon-high` name it) |
 
-Versions through v0.3.1 reject `host: omp` in receipts and saved generations.
-Back up the state directory before registering the first omp conversation. If
-you need to downgrade, restore that backup instead of pointing the older
-binary at the upgraded state directory.
+Versions through v0.3.1 reject `host: omp` in receipts and saved generations,
+and versions through v0.3.8 reject `host: agy`. Back up the state directory
+before registering the first conversation of a new host. If you need to
+downgrade, restore that backup instead of pointing the older binary at the
+upgraded state directory.
 
 Reserved words in bash, zsh, and fish are rejected as command names. Legacy
 entries retain their original command text; manual-only and unknown legacy
@@ -881,9 +883,9 @@ saves, not an already published generation.
 ### Hook and wrapper examples
 
 The [agent plugin](../plugins/rexurrect/README.md) is the packaged setup
-for Codex and Claude Code. It keeps its scripts and skills together and provides
-repository marketplace metadata. The examples below are the manually managed
-alternative. When migrating, remove only the old rexurrect hook entries after
+for Codex, Claude Code, and the Antigravity CLI. It keeps its scripts and skills
+together and provides repository marketplace metadata. The examples below are
+the manually managed alternative for Claude Code and Codex. When migrating, remove only the old rexurrect hook entries after
 the plugin is installed and trusted; retain Rex's own session-start hook and
 other unrelated hooks.
 
@@ -969,10 +971,11 @@ without the launcher's ownership markers do not register or clear receipts.
 #### Agent launcher
 
 The plugin's [`rexurrect-launch`](../plugins/rexurrect/shell/rexurrect-launch)
-is a POSIX `sh` script; install it on PATH and route `codex` and `claude`
-through it with the provided [`rexurrect.sh`](../plugins/rexurrect/shell/rexurrect.sh)
-functions for bash and zsh or the [`codex.fish`](../plugins/rexurrect/shell/codex.fish)
-and [`claude.fish`](../plugins/rexurrect/shell/claude.fish) functions for fish.
+is a POSIX `sh` script; install it on PATH and route `codex`, `claude`, and
+`agy` through it with the provided [`rexurrect.sh`](../plugins/rexurrect/shell/rexurrect.sh)
+functions for bash and zsh or the [`codex.fish`](../plugins/rexurrect/shell/codex.fish),
+[`claude.fish`](../plugins/rexurrect/shell/claude.fish), and
+[`agy.fish`](../plugins/rexurrect/shell/agy.fish) functions for fish.
 The function name is the command rexurrect replays. The ownership markers,
 `--no-daemon` rules, model and effort capture, exit cleanup, and limits are
 described in the plugin README's

@@ -60,7 +60,16 @@ func TestPluginMetadata(t *testing.T) {
 	if claude.Name != codex.Name || claude.Version != codex.Version || claude.Hooks != "./hooks/claude.json" {
 		t.Fatalf("Claude manifest differs from Codex package: %+v", claude)
 	}
-	for _, hooks := range []string{codex.Hooks, claude.Hooks} {
+	var agy struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	read(filepath.Join(root, ".antigravity-plugin", "plugin.json"), &agy)
+	if agy.Name != codex.Name || agy.Version != codex.Version {
+		t.Fatalf("Antigravity manifest differs from Codex package: %+v", agy)
+	}
+	// agy loads a native plugin's hooks only from hooks.json at its root.
+	for _, hooks := range []string{codex.Hooks, claude.Hooks, "./hooks.json"} {
 		if _, err := os.Stat(filepath.Join(root, strings.TrimPrefix(hooks, "./"))); err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +82,7 @@ func TestPluginMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, entry := range []string{"rexurrect.sh", "codex.fish", "claude.fish", "omp.fish"} {
+	for _, entry := range append([]string{"rexurrect.sh"}, fishEntries()...) {
 		if _, err := os.Stat(filepath.Join(root, "shell", entry)); err != nil {
 			t.Fatal(err)
 		}
@@ -118,16 +127,102 @@ func decodePluginHooks(t *testing.T, data []byte) map[string][]pluginHookGroup {
 	return config.Hooks
 }
 
-func TestPluginReceiptHooks(t *testing.T) {
-	t.Parallel()
+// hookFixture is a copy of the plugin, the receipt CLI built from this
+// checkout, and a scripted Rex whose second session holds the pane's block,
+// the block of paneEnv and agentReceipt(1, "").
+type hookFixture struct {
+	client          Client
+	root, pack, dir string
+	// env is the hook environment of a pane: HOME is root and PATH finds the
+	// CLI, the scripted rex and jq.
+	env []string
+}
+
+// runHook runs a hook command the way its host does: through sh under the
+// handler's timeout, in dir, with the pane environment plus env. It returns
+// the command's stdout.
+func (f hookFixture) runHook(t *testing.T, command pluginHookCommand, dir string, payload []byte, env ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(command.Timeout)*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command.Command)
+	cmd.Dir = dir
+	cmd.Env = append(slices.Clone(f.env), env...)
+	cmd.Stdin = bytes.NewReader(payload)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("%w: %s%s", err, stdout.Bytes(), stderr.Bytes())
+	}
+	return stdout.String(), nil
+}
+
+func (f hookFixture) receiptFile(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.dir, "receipts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func (f hookFixture) assertReceipts(t *testing.T, want ...receipt.Receipt) {
+	t.Helper()
+	got, err := f.client.ListReceipts(t.Context(), f.dir)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("receipts: %+v, want %+v: %v", got, want, err)
+	}
+}
+
+func newHookFixture(t *testing.T) hookFixture {
+	t.Helper()
+	r := agentReceipt(1, "")
 	root := t.TempDir()
 	pack := filepath.Join(root, "plugin with spaces")
 	if err := os.CopyFS(pack, os.DirFS("../../plugins/rexurrect")); err != nil {
 		t.Fatal(err)
 	}
+	// The pane names only its block, so registration has to find the session
+	// holding it; the first listed session holds none.
+	c := scriptClient(t, `
+case "$6:$8" in
+  whoami:*) printf '%s\n' '{"host_id":"host","instance_id":"instance","rex_version":"version"}' ;;
+  api:server.version) printf '%s\n' '{"rex_version":"version","commit":"commit"}' ;;
+  api:session.list) printf '%s\n' '{"sessions":[{"session_id":"session:01234567-89ab-4cde-8fab-00000000ffff"},{"session_id":"`+r.SessionID+`"}]}' ;;
+  api:session.list_blocks)
+    case "$9" in
+      *'"`+r.SessionID+`"'*) printf '%s\n' '{"blocks":[{"block_id":"`+r.BlockID+`","flavor":"com.superlogical.terminal.shell"}]}' ;;
+      *) printf '%s\n' '{"blocks":[]}' ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+`)
+	bin, dir := filepath.Join(root, "bin"), filepath.Join(root, "saved")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	buildReceiptCLI(t, bin)
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"rex": c.Binary, "jq": jq} {
+		if err := os.Symlink(target, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := append(paneEnv(root, bin, "unix://"+c.Socket, dir), "CLAUDE_PLUGIN_ROOT="+pack, "PLUGIN_ROOT="+pack)
+	return hookFixture{client: c, root: root, pack: pack, dir: dir, env: env}
+}
+
+func TestPluginReceiptHooks(t *testing.T) {
+	t.Parallel()
+	r := commandReceipt(1, "codex", "codex")
+	r.Effort = ""
+	f := newHookFixture(t)
 	configs := make(map[string]map[string][]pluginHookGroup)
 	for _, host := range []string{"codex", "claude"} {
-		data, err := os.ReadFile(filepath.Join(pack, "hooks", host+".json"))
+		data, err := os.ReadFile(filepath.Join(f.pack, "hooks", host+".json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,49 +266,17 @@ func TestPluginReceiptHooks(t *testing.T) {
 		}
 	}
 
-	r := commandReceipt(1, "codex", "codex")
-	r.Effort = ""
-	// The pane names only its block, so registration has to find the session
-	// holding it; the first listed session holds none.
-	c := scriptClient(t, `
-case "$6:$8" in
-  whoami:*) printf '%s\n' '{"host_id":"host","instance_id":"instance","rex_version":"version"}' ;;
-  api:server.version) printf '%s\n' '{"rex_version":"version","commit":"commit"}' ;;
-  api:session.list) printf '%s\n' '{"sessions":[{"session_id":"session:01234567-89ab-4cde-8fab-00000000ffff"},{"session_id":"`+r.SessionID+`"}]}' ;;
-  api:session.list_blocks)
-    case "$9" in
-      *'"`+r.SessionID+`"'*) printf '%s\n' '{"blocks":[{"block_id":"`+r.BlockID+`","flavor":"com.superlogical.terminal.shell"}]}' ;;
-      *) printf '%s\n' '{"blocks":[]}' ;;
-    esac ;;
-  *) exit 1 ;;
-esac
-`)
-	bin, dir := filepath.Join(root, "bin"), filepath.Join(root, "saved")
-	if err := os.Mkdir(bin, 0700); err != nil {
-		t.Fatal(err)
-	}
-	manualHookDir := filepath.Join(root, ".agents", "hooks")
+	manualHookDir := filepath.Join(f.root, ".agents", "hooks")
 	if err := os.MkdirAll(manualHookDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	hook, err := os.ReadFile(filepath.Join(pack, "scripts", "receipt-hook.sh"))
+	hook, err := os.ReadFile(filepath.Join(f.pack, "scripts", "receipt-hook.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(manualHookDir, "rexurrect-codex.sh"), hook, 0600); err != nil {
 		t.Fatal(err)
 	}
-	buildReceiptCLI(t, bin)
-	jq, err := exec.LookPath("jq")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, target := range map[string]string{"rex": c.Binary, "jq": jq} {
-		if err := os.Symlink(target, filepath.Join(bin, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	baseEnv := append(paneEnv(root, bin, "unix://"+c.Socket, dir), "CLAUDE_PLUGIN_ROOT="+pack, "PLUGIN_ROOT="+pack)
 	runPayload := func(t *testing.T, host, owner string, payload map[string]string, extra ...string) error {
 		t.Helper()
 		data, err := json.Marshal(payload)
@@ -221,16 +284,9 @@ esac
 			t.Fatal(err)
 		}
 		event := payload["hook_event_name"]
-		command := commands[host][event]
-		ctx, cancel := context.WithTimeout(t.Context(), time.Duration(command.Timeout)*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command.Command)
 		markers := []string{"RR_HARNESS=" + owner, "RR_HOST=" + strings.TrimPrefix(host, "manual-")}
-		cmd.Env = append(append(slices.Clone(baseEnv), markers...), extra...)
-		cmd.Stdin = bytes.NewReader(data)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%s %s: %w: %s", host, event, err, out)
+		if _, err := f.runHook(t, commands[host][event], "", data, append(markers, extra...)...); err != nil {
+			return fmt.Errorf("%s %s: %w", host, event, err)
 		}
 		return nil
 	}
@@ -241,13 +297,6 @@ esac
 			payload["source"], payload["model"] = source, r.Model
 		}
 		return runPayload(t, host, owner, payload, extra...)
-	}
-	assertReceipts := func(t *testing.T, want ...receipt.Receipt) {
-		t.Helper()
-		got, err := c.ListReceipts(t.Context(), dir)
-		if err != nil || !slices.Equal(got, want) {
-			t.Fatalf("receipts: %+v, want %+v: %v", got, want, err)
-		}
 	}
 	for _, tc := range []struct {
 		host, harness, source string
@@ -274,34 +323,31 @@ esac
 			if tc.host == "claude" {
 				want.Effort = "high"
 			}
-			assertReceipts(t, want)
+			f.assertReceipts(t, want)
 			if tc.source == "startup" {
 				if err := run(t, tc.host, tc.harness, "SessionEnd", "", agentReceipt(2, "codex").Conversation, tc.extra...); err != nil {
 					t.Fatal(err)
 				}
-				assertReceipts(t, want)
+				f.assertReceipts(t, want)
 			}
 			if err := run(t, tc.host, tc.harness, "SessionEnd", "", r.Conversation, tc.extra...); err != nil {
 				t.Fatal(err)
 			}
-			assertReceipts(t)
+			f.assertReceipts(t)
 		})
 	}
 
 	outer := commandReceipt(3, "codex", "codex")
 	outer.Key = r.Key
-	if err := c.SetReceipt(t.Context(), dir, outer); err != nil {
+	if err := f.client.SetReceipt(t.Context(), f.dir, outer); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(filepath.Join(dir, "receipts.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := f.receiptFile(t)
 	if err := run(t, "claude", "claude", "SessionEnd", "", outer.Conversation, "CLAUDECODE=1"); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := os.ReadFile(filepath.Join(dir, "receipts.json")); err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("wrong harness cleared the enclosing receipt: %v", err)
+	if !bytes.Equal(before, f.receiptFile(t)) {
+		t.Fatal("wrong harness cleared the enclosing receipt")
 	}
 	for _, tc := range []struct {
 		name, host, owner, event, source string
@@ -315,6 +361,7 @@ esac
 		{"nested-claude", "codex", "codex", "SessionStart", "startup", []string{"CLAUDECODE=1"}, false},
 		{"nested-codex", "codex", "codex", "SessionStart", "startup", []string{"CODEX_THREAD_ID=outer"}, false},
 		{"claude-under-codex", "claude", "claude", "SessionStart", "startup", []string{"CODEX_THREAD_ID=outer"}, false},
+		{"claude-under-agy", "claude", "claude", "SessionStart", "startup", []string{"ANTIGRAVITY_CONVERSATION_ID=outer"}, false},
 		{"nested-end", "codex", "codex", "SessionEnd", "", []string{"CODEX_THREAD_ID=outer"}, false},
 		{"unknown-source", "claude", "claude", "SessionStart", "unknown", nil, false},
 		{"missing-block", "codex", "codex", "SessionStart", "startup", []string{"REX_BLOCK="}, false},
@@ -325,9 +372,8 @@ esac
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("hook error = %v, want error %t", err, tc.wantErr)
 			}
-			after, err := os.ReadFile(filepath.Join(dir, "receipts.json"))
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatalf("skipped hook changed the enclosing receipt: %v", err)
+			if !bytes.Equal(before, f.receiptFile(t)) {
+				t.Fatal("skipped hook changed the enclosing receipt")
 			}
 		})
 	}
@@ -337,11 +383,11 @@ esac
 	}, "CLAUDECODE=1"); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := os.ReadFile(filepath.Join(dir, "receipts.json")); err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("Claude subagent hook changed the enclosing receipt: %v", err)
+	if !bytes.Equal(before, f.receiptFile(t)) {
+		t.Fatal("Claude subagent hook changed the enclosing receipt")
 	}
 
-	envFile := filepath.Join(root, "claude-tool-environment")
+	envFile := filepath.Join(f.root, "claude-tool-environment")
 	const existing = "export KEEP_EXISTING='yes'\n"
 	if err := os.WriteFile(envFile, []byte(existing), 0600); err != nil {
 		t.Fatal(err)
@@ -373,7 +419,143 @@ esac
 		}
 		plain := r
 		plain.Model = ""
-		assertReceipts(t, plain)
+		f.assertReceipts(t, plain)
+	}
+}
+
+// Ask the installed agy loader how it reads the package: as a native plugin
+// with the root hooks.json, not as a Claude plugin it would have to convert.
+func TestPluginAgyDiscovery(t *testing.T) {
+	t.Parallel()
+	agy, err := exec.LookPath("agy")
+	if err != nil {
+		t.Skip("Antigravity CLI is not installed")
+	}
+	env := []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "TMPDIR=" + t.TempDir()}
+	// agy prints its help on stderr.
+	help := exec.CommandContext(t.Context(), agy, "plugin", "help")
+	help.Env = env
+	if out, err := help.CombinedOutput(); err != nil || !strings.Contains(string(out), "validate") {
+		t.Skip("installed agy predates plugin validate")
+	}
+	cmd := exec.CommandContext(t.Context(), agy, "plugin", "validate", "--strict", "--json", "../../plugins/rexurrect")
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("agy plugin validate: %v: %s", err, out)
+	}
+	var report struct {
+		Manifest   string `json:"manifest"`
+		Name       string `json:"name"`
+		Components struct {
+			Hooks int `json:"hooks"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Manifest != filepath.Join(".antigravity-plugin", "plugin.json") || report.Name != "rexurrect" ||
+		report.Components.Hooks != 1 {
+		t.Fatalf("agy reads the package as %+v", report)
+	}
+}
+
+// agy has no SessionEnd and no SessionStart on a resume, so its hook registers
+// at the first model call of each turn. A subagent's turns carry no user
+// prompt and must not take over the pane.
+func TestPluginAgyReceiptHook(t *testing.T) {
+	t.Parallel()
+	outer := commandReceipt(1, "codex", "codex")
+	f := newHookFixture(t)
+	data, err := os.ReadFile(filepath.Join(f.pack, "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]map[string][]pluginHookCommand
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	handlers := config["rexurrect"]["PreInvocation"]
+	if len(config) != 1 || len(config["rexurrect"]) != 1 || len(handlers) != 1 {
+		t.Fatalf("unexpected agy hook configuration: %+v", config)
+	}
+	command := handlers[0]
+	if command.Type != "command" || command.Timeout <= 0 || command.Timeout > 30 {
+		t.Fatalf("invalid agy handler: %+v", command)
+	}
+	// The model ID names the effort, so the launch effort is never recorded.
+	want := commandReceipt(4, "agy", "agy")
+	want.Key, want.Model, want.Effort = outer.Key, "gemini-4-neon-high", ""
+	// agy runs a plugin's hooks in the plugin folder with the session's
+	// environment, which names the conversation in ANTIGRAVITY_CONVERSATION_ID,
+	// and reads every handler's stdout as JSON.
+	run := func(t *testing.T, payload []byte, extra ...string) {
+		t.Helper()
+		env := append([]string{"RR_HARNESS=agy", "RR_HOST=agy", "RR_MODEL=launch-model", "RR_EFFORT=high",
+			"ANTIGRAVITY_CONVERSATION_ID=" + want.Conversation}, extra...)
+		if out, err := f.runHook(t, command, f.pack, payload, env...); err != nil || out != "{}" {
+			t.Fatalf("agy hook: %v, stdout %q, want {}", err, out)
+		}
+	}
+	turn := func(change func(map[string]any)) []byte {
+		payload := map[string]any{"hookEventName": "PreInvocation", "conversationId": want.Conversation,
+			"invocationNum": 0, "lastUserInput": "fix the failing test", "modelName": want.Model}
+		if change != nil {
+			change(payload)
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if err := f.client.SetReceipt(t.Context(), f.dir, outer); err != nil {
+		t.Fatal(err)
+	}
+	before := f.receiptFile(t)
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		extra   []string
+	}{
+		{"subagent", turn(func(p map[string]any) { p["lastUserInput"] = "" }), nil},
+		{"later-invocation", turn(func(p map[string]any) { p["invocationNum"] = 1 }), nil},
+		{"session-start", turn(func(p map[string]any) {
+			p["hookEventName"] = "SessionStart"
+			delete(p, "invocationNum")
+		}), nil},
+		{"under-claude", turn(nil), []string{"CLAUDECODE=1"}},
+		{"foreign-host", turn(nil), []string{"RR_HOST=claude"}},
+		// A failed registration must not fail the turn.
+		{"registration-fails", turn(nil), []string{"REXURRECT_STATE_DIR=" + filepath.Join(f.pack, "hooks.json")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run(t, tc.payload, tc.extra...)
+			if !bytes.Equal(before, f.receiptFile(t)) {
+				t.Fatal("skipped agy hook changed the enclosing receipt")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, model string
+		payload     []byte
+	}{
+		{"turn", want.Model, turn(nil)},
+		// A prompt far past the 64 KiB the Claude and Codex hooks accept.
+		{"long-prompt", want.Model, turn(func(p map[string]any) { p["lastUserInput"] = strings.Repeat("x", 128<<10) })},
+		{"launch-model", "launch-model", turn(func(p map[string]any) { p["modelName"] = "" })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each case starts from the enclosing receipt, so it passes only by
+			// registering itself.
+			if err := f.client.SetReceipt(t.Context(), f.dir, outer); err != nil {
+				t.Fatal(err)
+			}
+			run(t, tc.payload)
+			r := want
+			r.Model = tc.model
+			f.assertReceipts(t, r)
+		})
 	}
 }
 
@@ -403,7 +585,19 @@ type launchCase struct {
 
 func (tc launchCase) owned() bool { return tc.owner != "" }
 
-// launchFixture installs fake codex, claude, omp, and rexurrect executables that
+// agentHosts are the agent types the launcher runs, each with a fish entry
+// point named after it.
+var agentHosts = []string{"codex", "claude", "omp", "agy"}
+
+func fishEntries() []string {
+	entries := make([]string, len(agentHosts))
+	for i, host := range agentHosts {
+		entries[i] = host + ".fish"
+	}
+	return entries
+}
+
+// launchFixture installs fake agentHosts and rexurrect executables that
 // record what the launcher passed them, next to the packaged shell files.
 func launchFixture(t *testing.T) (bin string) {
 	t.Helper()
@@ -427,12 +621,16 @@ exit "$RR_AGENT_STATUS"
 printf '%s\n' "$@" >> "$RR_CLEAR_PATH"
 exit "$RR_CLEAR_STATUS"
 `
-	for name, content := range map[string]string{"codex": agent, "claude": agent, "omp": agent, "rexurrect": clear} {
+	scripts := map[string]string{"rexurrect": clear}
+	for _, host := range agentHosts {
+		scripts[host] = agent
+	}
+	for name, content := range scripts {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(content), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"rexurrect-launch", "rexurrect.sh", "codex.fish", "claude.fish", "omp.fish"} {
+	for _, name := range append([]string{"rexurrect-launch", "rexurrect.sh"}, fishEntries()...) {
 		if err := os.Symlink(filepath.Join(pack, "shell", name), filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -573,6 +771,8 @@ func TestPluginShellHelpers(t *testing.T) {
 			args: claudeArgs, model: "model-1.2", effort: "high"},
 		{name: "claude-nested", host: "claude", command: "claude", args: claudeArgs,
 			env: []string{"CLAUDECODE=1"}, agent: 7, clear: 9, want: 7},
+		// agy tool shells name their conversation in ANTIGRAVITY_CONVERSATION_ID.
+		plainCodex("codex-under-agy", codexArgs, "ANTIGRAVITY_CONVERSATION_ID=outer"),
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -619,20 +819,27 @@ func TestPluginShellHelpers(t *testing.T) {
 		"codex":  ownedCodex("codex", 0, 0, 0),
 		"claude": ownedClaude("claude", []string{"x", "--model", "model-1.2", "--effort", "high"}, "model-1.2", "high"),
 		"omp":    ownedOmp("omp", []string{"x", "--resume", "abc"}),
+		"agy": {name: "agy", host: "agy", command: "agy", args: []string{"x", "--model", "gemini-4-neon-high"},
+			owner: "agy", model: "gemini-4-neon-high"},
 	}
 	invoke := map[string]string{
 		"codex":  `codex 'arg with spaces' -c 'model_reasoning_effort="high"'`,
 		"claude": `claude x --model model-1.2 --effort high`,
 		"omp":    `omp x --resume abc`,
+		"agy":    `agy x --model gemini-4-neon-high`,
 	}
 	source := `. "` + filepath.Join(bin, "rexurrect.sh") + `"`
+	var fishSource string
+	for _, entry := range fishEntries() {
+		fishSource += `source "` + filepath.Join(bin, entry) + `"` + "\n"
+	}
 	for _, shell := range []struct {
 		name, source string
 		args         func(script string) []string
 	}{
 		{"bash", source, func(script string) []string { return []string{"--noprofile", "--norc", "-c", script} }},
 		{"zsh", source, func(script string) []string { return []string{"-f", "-c", script} }},
-		{"fish", `source "` + filepath.Join(bin, "codex.fish") + `"; source "` + filepath.Join(bin, "claude.fish") + `"; source "` + filepath.Join(bin, "omp.fish") + `"`,
+		{"fish", fishSource,
 			func(script string) []string { return []string{"--no-config", "--private", "-c", script} }},
 	} {
 		path, err := exec.LookPath(shell.name)

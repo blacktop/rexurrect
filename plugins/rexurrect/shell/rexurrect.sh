@@ -7,3 +7,4 @@
 codex() { rexurrect-launch codex codex "$@"; }
 claude() { rexurrect-launch claude claude "$@"; }
 omp() { rexurrect-launch omp omp "$@"; }
+agy() { rexurrect-launch agy agy "$@"; }

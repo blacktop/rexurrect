@@ -36,6 +36,11 @@ func wantInput(host, name string, optional bool) string {
 		}
 	case "omp":
 		want = name + " --resume " + testConversation
+	case "agy":
+		want = name + " --conversation " + testConversation
+		if optional {
+			want += " --model model-1.2"
+		}
 	default:
 		return ""
 	}
@@ -45,19 +50,26 @@ func wantInput(host, name string, optional bool) string {
 func TestInitialInputByHost(t *testing.T) {
 	for _, tc := range []struct {
 		host, command string
-		noOptional    bool // host takes no model or effort
+		noModel       bool // host takes no model
+		noEffort      bool // host takes no effort
 	}{
-		{"claude", "claude", false}, {"claude", "claude-work", false}, {"claude", "my_claude.v2", false},
-		{"codex", "codex", false}, {"codex", "codex-work", false}, {"codex", "Codex_Team", false},
-		{"omp", "omp", true}, {"omp", "omp-work", true},
+		{"claude", "claude", false, false}, {"claude", "claude-work", false, false},
+		{"claude", "my_claude.v2", false, false},
+		{"codex", "codex", false, false}, {"codex", "codex-work", false, false},
+		{"codex", "Codex_Team", false, false},
+		{"omp", "omp", true, true}, {"omp", "omp-work", true, true},
+		{"agy", "agy", false, true}, {"agy", "agy-work", false, true},
 	} {
 		for _, optional := range []bool{false, true} {
-			if optional && tc.noOptional {
+			if optional && tc.noModel {
 				continue
 			}
 			r := commandReceipt(tc.host, tc.command)
 			if !optional {
 				r.Model, r.Effort = "", ""
+			}
+			if tc.noEffort {
+				r.Effort = ""
 			}
 			if got, want := r.InitialInput(), wantInput(tc.host, tc.command, optional); got != want {
 				t.Errorf("%s %s optional=%t: %q, want %q", tc.host, tc.command, optional, got, want)
@@ -66,18 +78,19 @@ func TestInitialInputByHost(t *testing.T) {
 	}
 }
 
-func TestOmpRejectsModelAndEffort(t *testing.T) {
-	valid := commandReceipt("omp", "omp")
-	valid.Model, valid.Effort = "", ""
+// omp takes neither a model nor an effort, and an agy model ID names its effort.
+func TestHostRejectsUnsupportedFields(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		mutate func(*Receipt)
+		host, field string
+		mutate      func(*Receipt)
 	}{
-		{"model", func(r *Receipt) { r.Model = "model-1.2" }},
-		{"effort", func(r *Receipt) { r.Effort = "high" }},
+		{"omp", "model", func(r *Receipt) { r.Model = "model-1.2" }},
+		{"omp", "effort", func(r *Receipt) { r.Effort = "high" }},
+		{"agy", "effort", func(r *Receipt) { r.Effort = "high" }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := valid
+		t.Run(tc.host+"/"+tc.field, func(t *testing.T) {
+			r := commandReceipt(tc.host, tc.host)
+			r.Model, r.Effort = "", ""
 			tc.mutate(&r)
 			if err := r.Validate(); err == nil {
 				t.Errorf("Validate(%+v) = nil, want error", r)

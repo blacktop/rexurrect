@@ -1,0 +1,11 @@
+{
+  "rexurrect": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh ./scripts/receipt-hook.sh agy; printf '{}'",
+        "timeout": 10
+      }
+    ]
+  }
+}

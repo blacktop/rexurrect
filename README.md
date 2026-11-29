@@ -5,7 +5,7 @@
 
 rexurrect restores local Rex sessions after a server restart or Mac reboot,
 including tabs, splits, and working directories. The optional agent plugin also
-resumes registered Claude Code and Codex conversations.
+resumes registered Claude Code, Codex, and Antigravity CLI conversations.
 
 The project is experimental. Terminals without an agent receipt come back as
 ordinary shells. With the optional shell hook, the command a pane was running
@@ -58,6 +58,13 @@ For Claude Code:
 ```sh
 claude plugin marketplace add blacktop/rexurrect
 claude plugin install rexurrect@rexurrect --scope user
+```
+
+For the Antigravity CLI (`agy`), which installs plugins from a local folder:
+
+```sh
+git clone https://github.com/blacktop/rexurrect.git
+agy plugin install "$PWD/rexurrect/plugins/rexurrect"
 ```
 
 Finish the [wrapper and hook setup](plugins/rexurrect/README.md#give-the-root-agent-explicit-ownership),

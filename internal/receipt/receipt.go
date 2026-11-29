@@ -61,7 +61,9 @@ func ValidBlockID(id string) bool        { return validRexID(id, "block:") }
 func ValidConversationID(id string) bool { return uuid(id) }
 
 // ValidHost reports whether host names an agent type rexurrect can replay.
-func ValidHost(host string) bool { return host == "codex" || host == "claude" || host == "omp" }
+func ValidHost(host string) bool {
+	return host == "codex" || host == "claude" || host == "omp" || host == "agy"
+}
 
 // ValidCommand reports whether name is a bare command word safe to type in
 // bash, zsh, or fish. Quoting does not disable keyword parsing in fish.
@@ -161,9 +163,12 @@ func (r Receipt) validateForm() error {
 	case r.Host == "" && r.Command == "":
 		return errors.New("receipt requires a host and command")
 	case !ValidHost(r.Host):
-		return errors.New("receipt host must be codex, claude, or omp")
+		return errors.New("receipt host must be codex, claude, omp, or agy")
 	case r.Host == "omp" && (r.Model != "" || r.Effort != ""):
 		return errors.New("receipt host omp does not take a model or effort")
+	case r.Host == "agy" && r.Effort != "":
+		// agy model IDs carry the effort, and agy refuses a differing --effort.
+		return errors.New("receipt host agy does not take an effort; its model names one")
 	case !ValidCommand(r.Command):
 		return errors.New("receipt command must be a nonreserved command name of at most 64 bytes")
 	}
@@ -236,6 +241,11 @@ func (r Receipt) InitialInput() string {
 		}
 	case "omp":
 		command += " --resume " + r.Conversation
+	case "agy":
+		command += " --conversation " + r.Conversation
+		if r.Model != "" {
+			command += " --model " + r.Model
+		}
 	case "codex":
 		command += " resume " + r.Conversation
 		if r.Model != "" {

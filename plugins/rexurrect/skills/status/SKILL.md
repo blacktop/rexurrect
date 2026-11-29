@@ -1,6 +1,6 @@
 ---
 name: status
-description: Read-only checks for rexurrect's automatic job, current snapshot, and explicitly registered Codex or Claude conversations in Rex.
+description: Read-only checks for rexurrect's automatic job, current snapshot, and explicitly registered Codex, Claude, or Antigravity CLI conversations in Rex.
 ---
 
 Use the user's stated Rex endpoint and rexurrect state directory. If none were
