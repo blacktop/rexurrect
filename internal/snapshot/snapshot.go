@@ -156,7 +156,7 @@ type CWDSubstitution struct {
 
 // FocusSubstitution records a window whose focus or zoom Rex reported on a
 // block outside the tiled layer, such as a floating pane, or not at all. The
-// snapshot holds that window focused on Replacement, unzoomed.
+// snapshot holds that window focused on Replacement.
 type FocusSubstitution struct {
 	SessionID   SourceID `json:"session_source_id"`
 	WindowID    SourceID `json:"window_source_id"`

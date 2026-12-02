@@ -21,11 +21,12 @@ type sessionView struct {
 	Windows []windowView    `json:"windows"`
 }
 type windowView struct {
-	ID     snapshot.LiveID `json:"window_id"`
-	Label  string          `json:"label"`
-	Focus  snapshot.LiveID `json:"focused_block_id"`
-	Zoom   snapshot.LiveID `json:"zoomed_block_id"`
-	Layers []layerView     `json:"layers"`
+	ID        snapshot.LiveID `json:"window_id"`
+	Label     string          `json:"label"`
+	Focus     snapshot.LiveID `json:"focused_block_id"`
+	Zoom      snapshot.LiveID `json:"zoomed_block_id"`
+	TiledZoom snapshot.LiveID `json:"tiled_zoomed_block_id"`
+	Layers    []layerView     `json:"layers"`
 }
 type layerView struct {
 	ID     snapshot.LiveID `json:"layer_id"`
@@ -159,7 +160,7 @@ func (c Client) Capture(ctx context.Context, ids []snapshot.LiveID) (snapshot.Sn
 					return out, report, errors.New("unplaced block in tiled inventory")
 				}
 			}
-			placeFocus(s.ID, &window, &report)
+			placeFocus(s.ID, &window, snapshot.SourceID(w.TiledZoom), &report)
 			s.Windows = append(s.Windows, window)
 		}
 		for _, b := range listed.Blocks {
@@ -178,11 +179,8 @@ func (c Client) Capture(ctx context.Context, ids []snapshot.LiveID) (snapshot.Sn
 }
 
 // placeFocus keeps the focus and zoom Rex reported when both name tiled
-// panes. Rex also focuses and zooms floating panes, and leaves the focus out
-// of a window that has none; a snapshot holds only the tiled layer, so such
-// a window is saved focused on its first tiled pane, unzoomed, and the
-// report records what Rex reported.
-func placeFocus(session snapshot.SourceID, window *snapshot.Window, report *snapshot.Report) {
+// panes. When focus is outside the saved layout, prefer its zoomed pane.
+func placeFocus(session snapshot.SourceID, window *snapshot.Window, tiledZoom snapshot.SourceID, report *snapshot.Report) {
 	blocks := window.Blocks()
 	if len(blocks) == 0 {
 		return
@@ -194,6 +192,9 @@ func placeFocus(session snapshot.SourceID, window *snapshot.Window, report *snap
 	focus, zoom := window.Focus, window.Zoom
 	if !tiled[focus] {
 		focus, zoom = blocks[0].ID, ""
+		if tiled[tiledZoom] {
+			focus, zoom = tiledZoom, tiledZoom
+		}
 	} else if zoom != "" && !tiled[zoom] {
 		zoom = ""
 	}

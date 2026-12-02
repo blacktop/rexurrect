@@ -282,7 +282,7 @@ esac
 
 // Rex focuses a floating pane as the user opens it. The live LaunchAgent once
 // lost 26 consecutive saves to such a window; the save must go through with
-// the window focused on its first tiled pane and the substitution reported.
+// the tiled zoom preserved and the focus substitution reported.
 func TestSaveFocusedFloatingPanePrivateServer(t *testing.T) {
 	s := newIsolatedServer(t)
 	leaf := func(label string) createNode {
@@ -293,7 +293,8 @@ func TestSaveFocusedFloatingPanePrivateServer(t *testing.T) {
 	if len(created.Windows) != 1 || len(created.Windows[0].Blocks) != 2 {
 		t.Fatalf("fixture inventory: %+v", created)
 	}
-	mustCall(t, s.client, "session.focus_block", map[string]any{"session_id": created.ID, "block_id": created.Windows[0].Blocks[1]}, nil)
+	right := created.Windows[0].Blocks[1]
+	mustCall(t, s.client, "session.zoom_block", map[string]any{"session_id": created.ID, "block_id": right, "zoom": true}, nil)
 	var floating struct {
 		ID     snapshot.LiveID   `json:"layer_id"`
 		Blocks []snapshot.LiveID `json:"block_ids"`
@@ -311,8 +312,8 @@ func TestSaveFocusedFloatingPanePrivateServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	window := saved.Snapshot.Sessions[0].Windows[0]
-	want := []snapshot.FocusSubstitution{{SessionID: snapshot.SourceID(created.ID), WindowID: snapshot.SourceID(created.Windows[0].ID), Focus: snapshot.SourceID(floating.Blocks[0]), Zoom: snapshot.SourceID(view.Windows[0].Zoom), Replacement: snapshot.SourceID(created.Windows[0].Blocks[0])}}
-	if saved.Generation != 1 || window.Focus != want[0].Replacement || window.Zoom != "" || !reflect.DeepEqual(saved.Report.FocusSubstitutions, want) {
+	want := []snapshot.FocusSubstitution{{SessionID: snapshot.SourceID(created.ID), WindowID: snapshot.SourceID(created.Windows[0].ID), Focus: snapshot.SourceID(floating.Blocks[0]), Zoom: snapshot.SourceID(view.Windows[0].Zoom), Replacement: snapshot.SourceID(right)}}
+	if saved.Generation != 1 || window.Focus != want[0].Replacement || window.Zoom != snapshot.SourceID(right) || !reflect.DeepEqual(saved.Report.FocusSubstitutions, want) {
 		t.Fatalf("saved focus %q zoom %q substitutions %+v", window.Focus, window.Zoom, saved.Report.FocusSubstitutions)
 	}
 }

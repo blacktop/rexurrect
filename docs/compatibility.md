@@ -24,7 +24,7 @@ history contains no pre-implementation closure matrix. The results are from the 
 | Native persistence baseline | Empty `session.list` after restart with the same state directory | Closed |
 | Floating-layer detection | One created floating layer and its block ID explicitly reported as unsupported | Closed |
 | Floating-layer reconstruction | No layer geometry, stacking, or block restoration | Unresolved |
-| Focused floating pane | `TestSaveFocusedFloatingPanePrivateServer` saves a window whose focus Rex put on a floating pane, focused on its first tiled pane and reported in `focus_substitutions` | Closed |
+| Focused floating pane | `TestSaveFocusedFloatingPanePrivateServer` preserves the tiled zoom behind a focused floating pane and reports the focus substitution | Closed |
 | Detached-block detection | Reconcile `session.list_blocks` with every selected session's view; report the exact detached block ID, session, flavor, and reason | Closed |
 | Detached-block reconstruction | No detached block restoration | Unresolved |
 | Comparison oracle | Real round trip; mutation tests reject omissions and changes, including every missing ID mapping | Closed |
@@ -252,8 +252,10 @@ an observed cwd and never accepts this capture substitution as proof of recovery
 
 Rex reports a window's focus and zoom on floating panes as well, and leaves
 the focus out of a window that has none. A snapshot holds only the tiled
-layer, so capture saves such a window focused on its first tiled pane,
-unzoomed, and records the window, the focus and zoom Rex reported, and the
+layer. When focus is missing or outside that layer, capture preserves the
+tiled zoom reported by Rex and focuses that pane. Without a valid tiled
+zoom it focuses the first tiled pane, unzoomed. It records
+the window, the focus and zoom Rex reported, and the
 replacement in `report.focus_substitutions`; a zoom on a floating pane under
 a tiled focus is dropped the same way. Manual save prints each substitution;
 automatic summaries expose `capture_focus_substitutions`. Before this, one
