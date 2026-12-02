@@ -190,13 +190,15 @@ func placeFocus(session snapshot.SourceID, window *snapshot.Window, tiledZoom sn
 		tiled[b.ID] = true
 	}
 	focus, zoom := window.Focus, window.Zoom
-	if !tiled[focus] {
-		focus, zoom = blocks[0].ID, ""
-		if tiled[tiledZoom] {
-			focus, zoom = tiledZoom, tiledZoom
+	switch {
+	case tiled[focus]:
+		if zoom != "" && !tiled[zoom] {
+			zoom = ""
 		}
-	} else if zoom != "" && !tiled[zoom] {
-		zoom = ""
+	case tiled[tiledZoom]:
+		focus, zoom = tiledZoom, tiledZoom
+	default:
+		focus, zoom = blocks[0].ID, ""
 	}
 	if focus == window.Focus && zoom == window.Zoom {
 		return

@@ -313,7 +313,7 @@ func TestSaveFocusedFloatingPanePrivateServer(t *testing.T) {
 	}
 	window := saved.Snapshot.Sessions[0].Windows[0]
 	want := []snapshot.FocusSubstitution{{SessionID: snapshot.SourceID(created.ID), WindowID: snapshot.SourceID(created.Windows[0].ID), Focus: snapshot.SourceID(floating.Blocks[0]), Zoom: snapshot.SourceID(view.Windows[0].Zoom), Replacement: snapshot.SourceID(right)}}
-	if saved.Generation != 1 || window.Focus != want[0].Replacement || window.Zoom != snapshot.SourceID(right) || !reflect.DeepEqual(saved.Report.FocusSubstitutions, want) {
+	if saved.Generation != 1 || window.Focus != want[0].Replacement || window.Zoom != want[0].Replacement || !reflect.DeepEqual(saved.Report.FocusSubstitutions, want) {
 		t.Fatalf("saved focus %q zoom %q substitutions %+v", window.Focus, window.Zoom, saved.Report.FocusSubstitutions)
 	}
 }
