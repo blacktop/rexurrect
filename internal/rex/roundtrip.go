@@ -92,90 +92,119 @@ func (c Client) Capture(ctx context.Context, ids []snapshot.LiveID) (snapshot.Sn
 	}
 	budget, blockBudget := 16384, 16384
 	for _, id := range ids {
-		view, err := c.view(ctx, id)
-		if err != nil {
-			return out, report, err
-		}
-		var listed struct {
-			Blocks []listedBlock `json:"blocks"`
-		}
-		if err := c.Call(ctx, "session.list_blocks", map[string]any{"session_id": id}, &listed); err != nil {
-			return out, report, err
-		}
-		if len(listed.Blocks) > blockBudget {
-			return out, report, errors.New("too many registered blocks")
-		}
-		blockBudget -= len(listed.Blocks)
-		registered := make(map[snapshot.LiveID]listedBlock, len(listed.Blocks))
-		for _, b := range listed.Blocks {
-			if b.ID == "" || len(b.ID) > 256 || b.Flavor == "" || len(b.Flavor) > 4096 {
-				return out, report, errors.New("invalid registered block")
-			}
-			if _, ok := registered[b.ID]; ok {
-				return out, report, errors.New("duplicate registered block")
-			}
-			if b.Placement != "placed" && b.Placement != "detached" || (b.Placement == "detached") != (b.WindowID == "") {
-				return out, report, errors.New("invalid registered block placement")
-			}
-			registered[b.ID] = b
-		}
-		s := snapshot.Session{ID: snapshot.SourceID(view.ID), Label: view.Label, ActiveWindow: snapshot.SourceID(view.Active)}
-		if len(view.Windows) > 64 {
-			return out, report, errors.New("too many windows")
-		}
-		for _, w := range view.Windows {
-			window := snapshot.Window{ID: snapshot.SourceID(w.ID), Label: w.Label, Focus: snapshot.SourceID(w.Focus), Zoom: snapshot.SourceID(w.Zoom)}
-			for _, layer := range w.Layers {
-				for _, b := range layer.Blocks {
-					listed, ok := registered[b.ID]
-					if !ok || listed.Placement != "placed" || listed.WindowID != w.ID || listed.Flavor != b.Flavor {
-						return out, report, fmt.Errorf("block %s differs between session.view and session.list_blocks", b.ID)
-					}
-					delete(registered, b.ID)
+		var s snapshot.Session
+		var err error
+		for attempt := 1; ; attempt++ {
+			// Work on copies so a discarded attempt leaves no budget or report residue.
+			b, bb, r := budget, blockBudget, report
+			s, err = c.captureSession(ctx, id, &b, &bb, &r)
+			if errors.Is(err, errViewRaced) && attempt < captureAttempts {
+				pause(ctx, 100*time.Millisecond)
+				if ctx.Err() != nil {
+					return out, report, ctx.Err()
 				}
-				if layer.Kind != "tiled" {
-					u := snapshot.Unsupported{SessionID: s.ID, WindowID: window.ID, LayerID: snapshot.SourceID(layer.ID), Kind: layer.Kind, Reason: "only the tiled base layer is supported"}
-					for _, b := range layer.Blocks {
-						u.BlockIDs = append(u.BlockIDs, snapshot.SourceID(b.ID))
-					}
-					report.Unsupported = append(report.Unsupported, u)
-					continue
-				}
-				if window.LayerID != "" {
-					return out, report, errors.New("multiple tiled layers")
-				}
-				window.LayerID = snapshot.SourceID(layer.ID)
-				blocks := make(map[snapshot.LiveID]blockView, len(layer.Blocks))
-				for _, b := range layer.Blocks {
-					if _, ok := blocks[b.ID]; ok {
-						return out, report, errors.New("duplicate block inventory")
-					}
-					blocks[b.ID] = b
-				}
-				window.Layout, err = c.captureNode(ctx, id, layer.Layout, blocks, 0, &budget, &report)
-				if err != nil {
-					return out, report, err
-				}
-				if len(blocks) != 0 {
-					return out, report, errors.New("unplaced block in tiled inventory")
-				}
-			}
-			placeFocus(s.ID, &window, snapshot.SourceID(w.TiledZoom), &report)
-			s.Windows = append(s.Windows, window)
-		}
-		for _, b := range listed.Blocks {
-			if _, ok := registered[b.ID]; !ok {
 				continue
 			}
-			if b.Placement != "detached" {
-				return out, report, fmt.Errorf("placed block %s missing from session.view", b.ID)
+			if err != nil {
+				return out, report, err
 			}
-			report.Unsupported = append(report.Unsupported, snapshot.Unsupported{SessionID: s.ID, Kind: "detached", BlockIDs: []snapshot.SourceID{snapshot.SourceID(b.ID)}, Flavor: b.Flavor, Reason: "detached block is absent from window layouts"})
+			budget, blockBudget, report = b, bb, r
+			break
 		}
 		out.Sessions = append(out.Sessions, s)
 	}
 	_, err := out.Inventory()
 	return out, report, err
+}
+
+// errViewRaced marks a session.view and session.list_blocks pair that
+// disagree because a block was created or moved between the two calls, as
+// happens while an app is opening panes during a restore. A fresh pair is
+// consistent again, so the capture retries instead of failing.
+var errViewRaced = errors.New("session changed between session.view and session.list_blocks")
+
+func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, blockBudget *int, report *snapshot.Report) (snapshot.Session, error) {
+	view, err := c.view(ctx, id)
+	if err != nil {
+		return snapshot.Session{}, err
+	}
+	var listed struct {
+		Blocks []listedBlock `json:"blocks"`
+	}
+	if err := c.Call(ctx, "session.list_blocks", map[string]any{"session_id": id}, &listed); err != nil {
+		return snapshot.Session{}, err
+	}
+	if len(listed.Blocks) > *blockBudget {
+		return snapshot.Session{}, errors.New("too many registered blocks")
+	}
+	*blockBudget -= len(listed.Blocks)
+	registered := make(map[snapshot.LiveID]listedBlock, len(listed.Blocks))
+	for _, b := range listed.Blocks {
+		if b.ID == "" || len(b.ID) > 256 || b.Flavor == "" || len(b.Flavor) > 4096 {
+			return snapshot.Session{}, errors.New("invalid registered block")
+		}
+		if _, ok := registered[b.ID]; ok {
+			return snapshot.Session{}, errors.New("duplicate registered block")
+		}
+		if b.Placement != "placed" && b.Placement != "detached" || (b.Placement == "detached") != (b.WindowID == "") {
+			return snapshot.Session{}, errors.New("invalid registered block placement")
+		}
+		registered[b.ID] = b
+	}
+	s := snapshot.Session{ID: snapshot.SourceID(view.ID), Label: view.Label, ActiveWindow: snapshot.SourceID(view.Active)}
+	if len(view.Windows) > 64 {
+		return snapshot.Session{}, errors.New("too many windows")
+	}
+	for _, w := range view.Windows {
+		window := snapshot.Window{ID: snapshot.SourceID(w.ID), Label: w.Label, Focus: snapshot.SourceID(w.Focus), Zoom: snapshot.SourceID(w.Zoom)}
+		for _, layer := range w.Layers {
+			for _, b := range layer.Blocks {
+				listed, ok := registered[b.ID]
+				if !ok || listed.Placement != "placed" || listed.WindowID != w.ID || listed.Flavor != b.Flavor {
+					return snapshot.Session{}, fmt.Errorf("block %s differs between session.view and session.list_blocks: %w", b.ID, errViewRaced)
+				}
+				delete(registered, b.ID)
+			}
+			if layer.Kind != "tiled" {
+				u := snapshot.Unsupported{SessionID: s.ID, WindowID: window.ID, LayerID: snapshot.SourceID(layer.ID), Kind: layer.Kind, Reason: "only the tiled base layer is supported"}
+				for _, b := range layer.Blocks {
+					u.BlockIDs = append(u.BlockIDs, snapshot.SourceID(b.ID))
+				}
+				report.Unsupported = append(report.Unsupported, u)
+				continue
+			}
+			if window.LayerID != "" {
+				return snapshot.Session{}, errors.New("multiple tiled layers")
+			}
+			window.LayerID = snapshot.SourceID(layer.ID)
+			blocks := make(map[snapshot.LiveID]blockView, len(layer.Blocks))
+			for _, b := range layer.Blocks {
+				if _, ok := blocks[b.ID]; ok {
+					return snapshot.Session{}, errors.New("duplicate block inventory")
+				}
+				blocks[b.ID] = b
+			}
+			window.Layout, err = c.captureNode(ctx, id, layer.Layout, blocks, 0, budget, report)
+			if err != nil {
+				return snapshot.Session{}, err
+			}
+			if len(blocks) != 0 {
+				return snapshot.Session{}, errors.New("unplaced block in tiled inventory")
+			}
+		}
+		placeFocus(s.ID, &window, snapshot.SourceID(w.TiledZoom), report)
+		s.Windows = append(s.Windows, window)
+	}
+	for _, b := range listed.Blocks {
+		if _, ok := registered[b.ID]; !ok {
+			continue
+		}
+		if b.Placement != "detached" {
+			return snapshot.Session{}, fmt.Errorf("placed block %s missing from session.view: %w", b.ID, errViewRaced)
+		}
+		report.Unsupported = append(report.Unsupported, snapshot.Unsupported{SessionID: s.ID, Kind: "detached", BlockIDs: []snapshot.SourceID{snapshot.SourceID(b.ID)}, Flavor: b.Flavor, Reason: "detached block is absent from window layouts"})
+	}
+	return s, nil
 }
 
 // placeFocus keeps the focus and zoom Rex reported when both name tiled
