@@ -1,22 +1,24 @@
 package rex
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/blacktop/rexurrect/internal/snapshot"
 )
 
-// session.list_blocks lists an extra placed block that session.view did not
-// have, as when an app opens a pane between the two calls. RACES says how many
-// list_blocks answers include it before Rex becomes consistent again.
+// raceRexScript is a fake rex client whose session.list_blocks lists an extra
+// placed block that session.view did not have, as when an app opens a pane
+// between the two calls. RACES says how many list_blocks answers include it
+// before Rex becomes consistent again.
 const raceRexScript = `
 if [ "$1" != --server ] || [ "$2" != unix:///private/tmp/rex-client-test-unused ] || [ "$3" != --autostart=false ]; then exit 2; fi
 method=$8
-if [ "$6" = whoami ]; then method=whoami; fi
 case "$method" in
-  whoami) printf '%s\n' '{"host_id":"host","instance_id":"instance","rex_version":"version"}' ;;
-  server.version) printf '%s\n' '{"rex_version":"version","commit":"commit"}' ;;
   session.view) printf '%s\n' '{"session_id":"session","revision":1,"label":"saved","active_window_id":"window","windows":[{"window_id":"window","label":"shell","focused_block_id":"block","layers":[{"layer_id":"layer","kind":"tiled","layout":{"block_id":"block"},"blocks":[{"block_id":"block","label":"terminal","flavor":"com.superlogical.terminal.shell"}]}]}]}' ;;
   session.list_blocks)
     n=$(/bin/cat "$ROOT/n" 2>/dev/null || printf 0)
@@ -32,11 +34,13 @@ esac
 
 func TestCaptureRetriesWhenBlockAppearsBetweenViewAndList(t *testing.T) {
 	for _, tc := range []struct {
-		name, races string
-		wantErr     bool
+		name      string
+		races     string
+		wantErr   bool
+		wantCalls int
 	}{
-		{"recovers on the next attempt", "1", false},
-		{"gives up when it never settles", "99", true},
+		{name: "recovers on the next attempt", races: "1", wantCalls: 2},
+		{name: "gives up when it never settles", races: "99", wantErr: true, wantCalls: captureAttempts},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := snapshot.CanonicalCWD(t.TempDir())
@@ -47,16 +51,24 @@ func TestCaptureRetriesWhenBlockAppearsBetweenViewAndList(t *testing.T) {
 			c := scriptClient(t, raceRexScript, "ROOT="+root, "RACES="+tc.races)
 			saved, _, err := c.Capture(t.Context(), []snapshot.LiveID{"session"})
 			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "placed block new missing from session.view") {
-					t.Fatalf("err = %v", err)
+				if !errors.Is(err, errViewRaced) {
+					t.Errorf("Capture(session) error = %v, want errViewRaced", err)
 				}
-				return
+			} else if err != nil {
+				t.Errorf("Capture(session) error = %v, want nil", err)
+			} else if len(saved.Sessions) != 1 || len(saved.Sessions[0].Blocks()) != 1 {
+				t.Errorf("Capture(session) = %+v, want one session with one block", saved)
 			}
+			raw, err := os.ReadFile(filepath.Join(root, "n"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(saved.Sessions) != 1 || len(saved.Sessions[0].Blocks()) != 1 {
-				t.Fatalf("saved %+v", saved)
+			calls, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != tc.wantCalls {
+				t.Errorf("Capture(session) called session.list_blocks %d times, want %d", calls, tc.wantCalls)
 			}
 		})
 	}

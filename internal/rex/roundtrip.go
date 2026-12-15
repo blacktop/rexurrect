@@ -84,6 +84,7 @@ func (c Client) view(ctx context.Context, id snapshot.LiveID) (sessionView, erro
 	return result, err
 }
 
+// Capture snapshots the selected sessions, retrying a session whose view and block list race.
 func (c Client) Capture(ctx context.Context, ids []snapshot.LiveID) (snapshot.Snapshot, snapshot.Report, error) {
 	out := snapshot.Snapshot{Version: snapshot.Version}
 	report := snapshot.Report{}
@@ -92,37 +93,36 @@ func (c Client) Capture(ctx context.Context, ids []snapshot.LiveID) (snapshot.Sn
 	}
 	budget, blockBudget := 16384, 16384
 	for _, id := range ids {
-		var s snapshot.Session
-		var err error
-		for attempt := 1; ; attempt++ {
+		var (
+			s          snapshot.Session
+			err        error
+			b, bb      int
+			attemptRep snapshot.Report
+		)
+		for range captureAttempts {
 			// Work on copies so a discarded attempt leaves no budget or report residue.
-			b, bb, r := budget, blockBudget, report
-			s, err = c.captureSession(ctx, id, &b, &bb, &r)
-			if errors.Is(err, errViewRaced) && attempt < captureAttempts {
-				pause(ctx, 100*time.Millisecond)
-				if ctx.Err() != nil {
-					return out, report, ctx.Err()
-				}
-				continue
+			b, bb, attemptRep = budget, blockBudget, report
+			s, err = c.captureSession(ctx, id, &b, &bb, &attemptRep)
+			if !errors.Is(err, errViewRaced) {
+				break
 			}
-			if err != nil {
-				return out, report, err
-			}
-			budget, blockBudget, report = b, bb, r
-			break
+			pause(ctx, captureRetryDelay)
 		}
+		if err != nil {
+			return out, report, err
+		}
+		budget, blockBudget, report = b, bb, attemptRep
 		out.Sessions = append(out.Sessions, s)
 	}
 	_, err := out.Inventory()
 	return out, report, err
 }
 
-// errViewRaced marks a session.view and session.list_blocks pair that
-// disagree because a block was created or moved between the two calls, as
-// happens while an app is opening panes during a restore. A fresh pair is
-// consistent again, so the capture retries instead of failing.
-var errViewRaced = errors.New("session changed between session.view and session.list_blocks")
+// errViewRaced marks a session.view and session.list_blocks pair that disagree
+// because a block moved between the calls; a fresh pair is usually consistent.
+var errViewRaced = errors.New("session.view and session.list_blocks disagree")
 
+// captureSession builds one session from a session.view and session.list_blocks pair.
 func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, blockBudget *int, report *snapshot.Report) (snapshot.Session, error) {
 	view, err := c.view(ctx, id)
 	if err != nil {
@@ -161,7 +161,7 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 			for _, b := range layer.Blocks {
 				listed, ok := registered[b.ID]
 				if !ok || listed.Placement != "placed" || listed.WindowID != w.ID || listed.Flavor != b.Flavor {
-					return snapshot.Session{}, fmt.Errorf("block %s differs between session.view and session.list_blocks: %w", b.ID, errViewRaced)
+					return snapshot.Session{}, fmt.Errorf("block %s differs: %w", b.ID, errViewRaced)
 				}
 				delete(registered, b.ID)
 			}
