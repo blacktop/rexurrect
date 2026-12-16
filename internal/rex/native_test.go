@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -104,15 +105,20 @@ func awaitListed(t *testing.T, s *isolatedServer, want []snapshot.LiveID) error 
 // and never produce a second copy.
 func TestNativeRestorePrivateServer(t *testing.T) {
 	requireLoginShell(t)
+	// The panes run fish, and Rex 1.0 brings a pane back after its own
+	// restart as the shell it was created with; earlier servers start the
+	// account's login shell instead. The private home's fish config loads
+	// the delivery hook, so the restart exercises delivery end to end.
+	fish, err := exec.LookPath("fish")
+	if err != nil {
+		t.Skipf("this test delivers through the fish hook: %v", err)
+	}
 	dir := filepath.Join(t.TempDir(), "saved")
-	// Rex restores every pane as the account's default shell through login;
-	// when that shell is fish, the private home's config loads the delivery
-	// hook, so the restart exercises delivery end to end.
 	s := newIsolatedServerWithSetup(t, func(s *isolatedServer) {
 		s.restore = true
 		installHook(t, s, "fish", dir)
 	})
-	sources := restoreFixture(t, s)
+	sources := restoreFixture(t, s, fish)
 	slices.Sort(sources)
 	// One pane carries a receipt and another a recorded foreground command,
 	// so the native restore has something to deliver into Rex's bare shells.
@@ -124,7 +130,10 @@ func TestNativeRestorePrivateServer(t *testing.T) {
 	// first window is closed below, and a closed pane has nowhere to deliver.
 	secondBlocks := captured.Sessions[1].Blocks()
 	receiptBlock, typedBlock := captured.Sessions[0].Blocks()[0].ID, secondBlocks[len(secondBlocks)-1].ID
-	resume := receipt.Receipt{Key: receipt.Key{SessionID: string(captured.Sessions[0].ID), BlockID: string(receiptBlock)}, Host: "claude", Command: "claude", Conversation: "01a18c00-0000-7000-8000-0000000000aa"}
+	// A restored login shell's PATH can reach a real claude; the receipt
+	// names a command that exists nowhere, so the resume fails the same way
+	// on every machine and runs no agent.
+	resume := receipt.Receipt{Key: receipt.Key{SessionID: string(captured.Sessions[0].ID), BlockID: string(receiptBlock)}, Host: "claude", Command: "rexurrect-test-missing-agent", Conversation: "01a18c00-0000-7000-8000-0000000000aa"}
 	if err := s.client.SetReceipt(t.Context(), dir, resume); err != nil {
 		t.Fatal(err)
 	}
@@ -165,10 +174,10 @@ func TestNativeRestorePrivateServer(t *testing.T) {
 	if kept.State != "new_instance" || kept.RestoreOutcome != "complete" || kept.Native != 2 || kept.Restored != (snapshot.Recovery{}) || kept.SavedGeneration != 2 || kept.InstanceID == first.InstanceID {
 		t.Fatalf("cycle after native restore: %+v", kept)
 	}
-	// Rex brought both panes back as its default shell. A fish shell loaded
-	// the hook, so the receipt ran and the foreground command was typed;
-	// any other shell has no hook here and the log says so per block.
-	if len(kept.Deliveries) != 2 {
+	// Rex brought both panes back as fish, which loaded the hook, so the
+	// receipt ran and the foreground command was typed.
+	resumed := slices.IndexFunc(kept.Deliveries, func(d state.Delivery) bool { return d.BlockID == receiptBlock })
+	if len(kept.Deliveries) != 2 || resumed < 0 {
 		t.Fatalf("deliveries after native restore: %+v", kept.Deliveries)
 	}
 	for _, d := range kept.Deliveries {
@@ -176,13 +185,9 @@ func TestNativeRestorePrivateServer(t *testing.T) {
 		if d.BlockID == receiptBlock {
 			kind, want = state.DeliveryReceipt, state.DeliveryResumed
 		}
-		if d.Shell != "fish" {
-			want = state.DeliverySkipped
+		if d.Shell != "fish" || d.Kind != kind || d.Outcome != want || d.Reason != "" || d.InstanceID != kept.InstanceID {
+			t.Fatalf("delivery %+v, want %s %s in fish", d, kind, want)
 		}
-		if d.Kind != kind || d.Outcome != want || (want == state.DeliverySkipped) != (d.Reason != "") || d.InstanceID != kept.InstanceID {
-			t.Fatalf("delivery %+v, want %s", d, want)
-		}
-		t.Logf("block %s (%s, shell %q): %s %s", d.BlockID, d.Kind, d.Shell, d.Outcome, d.Reason)
 	}
 	if status, err := s.client.Status(t.Context(), dir); err != nil || len(status.Journal.Deliveries) != 0 {
 		t.Fatalf("generation 2 has no restore on this instance, so no deliveries: %+v %v", status.Journal.Deliveries, err)
@@ -244,11 +249,10 @@ func TestNativeRestorePrivateServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	logged, err := logStore.LoadDeliveries(gen1.HostID, kept.InstanceID)
-	// A fish pane ran the resume command, which fails here because the
-	// private PATH has no claude. Wait for its hook to report the exit, so
-	// what the next cycle records is fixed.
-	resumed := slices.IndexFunc(kept.Deliveries, func(d state.Delivery) bool { return d.Outcome == state.DeliveryResumed })
-	if err == nil && resumed >= 0 {
+	// The fish pane ran the resume command, which fails here because no
+	// command has its name. Wait for its hook to report the exit, so what
+	// the next cycle records is fixed.
+	if err == nil {
 		awaitExit(t, logStore, kept.Deliveries[resumed].BlockID, kept.Deliveries[resumed].Attempt)
 	}
 	if err := errors.Join(err, logStore.Close()); err != nil || !reflect.DeepEqual(logged.Outcomes(), kept.Deliveries) {
@@ -258,29 +262,23 @@ func TestNativeRestorePrivateServer(t *testing.T) {
 	if err != nil || again.State != "same_instance" || again.Native != 0 || again.SavedGeneration != 3 {
 		t.Fatalf("same-instance cycle after native restore: %+v %v", again, err)
 	}
-	// That cycle marks the failed resume and changes nothing else; with no
-	// resume to check it records nothing.
-	settled := kept.Deliveries
-	if resumed >= 0 {
-		if len(again.Deliveries) != len(kept.Deliveries) {
-			t.Fatalf("same-instance cycle deliveries: %+v", again.Deliveries)
-		}
-		for i, d := range again.Deliveries {
-			want := kept.Deliveries[i]
-			if i == resumed {
-				if d.Outcome != state.DeliveryFailed || !strings.HasPrefix(d.Reason, "exited with status 127 after ") {
-					t.Fatalf("failed resume recorded as %+v", d)
-				}
-				want.Outcome, want.Reason = d.Outcome, d.Reason
-			}
-			if d != want {
-				t.Fatalf("same-instance cycle changed %+v to %+v", kept.Deliveries[i], d)
-			}
-		}
-		settled = again.Deliveries
-	} else if len(again.Deliveries) != 0 {
-		t.Fatalf("same-instance cycle recorded %+v with no resume to check", again.Deliveries)
+	// That cycle marks the failed resume and changes nothing else.
+	if len(again.Deliveries) != len(kept.Deliveries) {
+		t.Fatalf("same-instance cycle deliveries: %+v", again.Deliveries)
 	}
+	for i, d := range again.Deliveries {
+		want := kept.Deliveries[i]
+		if i == resumed {
+			if d.Outcome != state.DeliveryFailed || !strings.HasPrefix(d.Reason, "exited with status 127 after ") {
+				t.Fatalf("failed resume recorded as %+v", d)
+			}
+			want.Outcome, want.Reason = d.Outcome, d.Reason
+		}
+		if d != want {
+			t.Fatalf("same-instance cycle changed %+v to %+v", kept.Deliveries[i], d)
+		}
+	}
+	settled := again.Deliveries
 	// The current generation matches what Rex restored, so an explicit
 	// restore of it keeps both sessions without creating anything. Its
 	// blocks were already delivered on this instance from generation 1, so

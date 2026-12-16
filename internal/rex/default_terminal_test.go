@@ -57,7 +57,7 @@ func requireLoginShell(t *testing.T) {
 func TestDefaultTerminalRoundTrip(t *testing.T) {
 	requireLoginShell(t)
 	s := newIsolatedServer(t)
-	sources := restoreFixture(t, s)
+	sources := restoreFixture(t, s, "/bin/sh")
 	cwd := filepath.Join(s.root, "normal terminal")
 	if err := os.Mkdir(cwd, 0700); err != nil {
 		t.Fatal(err)

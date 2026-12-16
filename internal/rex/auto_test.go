@@ -105,7 +105,7 @@ func TestAutoCyclePrivateServer(t *testing.T) {
 	if e := loadSaved(t, dir).Envelope; e.InstanceID != first.InstanceID || len(e.Snapshot.Sessions) != 0 {
 		t.Fatalf("first-run envelope: %+v", e)
 	}
-	sources := restoreFixture(t, s)
+	sources := restoreFixture(t, s, "/bin/sh")
 	slices.Sort(sources)
 	view, err := s.client.view(t.Context(), sources[0])
 	if err != nil {
@@ -316,7 +316,7 @@ func TestAutoCyclePrivateServer(t *testing.T) {
 func TestAutoCyclePrivateServerRecovery(t *testing.T) {
 	requireLoginShell(t)
 	s := newIsolatedServer(t)
-	restoreFixture(t, s)
+	restoreFixture(t, s, "/bin/sh")
 	e, err := s.client.Save(t.Context(), filepath.Join(t.TempDir(), "source"), false)
 	if err != nil || len(e.Snapshot.Sessions) != 2 {
 		t.Fatalf("source save: %+v %v", e, err)

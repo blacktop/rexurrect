@@ -15,7 +15,9 @@ import (
 	"github.com/blacktop/rexurrect/internal/state"
 )
 
-func restoreFixture(t *testing.T, s *isolatedServer) []snapshot.LiveID {
+// restoreFixture creates two sessions with nested splits. Each pane runs
+// shell without login.
+func restoreFixture(t *testing.T, s *isolatedServer, shell string) []snapshot.LiveID {
 	t.Helper()
 	dirs := make([]string, 4)
 	for i, name := range []string{"first", "left", "top", "bottom"} {
@@ -29,7 +31,7 @@ func restoreFixture(t *testing.T, s *isolatedServer) []snapshot.LiveID {
 		t.Fatal(err)
 	}
 	leaf := func(label, cwd string) createNode {
-		return createNode{Block: &createBlock{Flavor: shellFlavor, Label: label, Options: shellOptions{Shell: "/bin/sh", Login: new(bool), CWD: cwd}}}
+		return createNode{Block: &createBlock{Flavor: shellFlavor, Label: label, Options: shellOptions{Shell: shell, Login: new(bool), CWD: cwd}}}
 	}
 	nested := createNode{Split: &createSplit{Direction: "horizontal", Ratio: 0.37, Before: leaf("left", alias), After: createNode{Split: &createSplit{Direction: "vertical", Ratio: 0.61, Before: leaf("top", dirs[2]), After: leaf("bottom", dirs[3])}}}}
 	var sources []snapshot.LiveID
@@ -122,7 +124,7 @@ func prepareIntent(t *testing.T, c Client, dir string, e state.Envelope) (state.
 func TestRestoreRecoveryPrivateServer(t *testing.T) {
 	requireLoginShell(t)
 	s := newIsolatedServer(t)
-	sources := restoreFixture(t, s)
+	sources := restoreFixture(t, s, "/bin/sh")
 	dir := filepath.Join(t.TempDir(), "saved")
 	e, err := s.client.Save(t.Context(), dir, false)
 	if err != nil {
