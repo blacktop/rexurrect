@@ -93,25 +93,23 @@ func (c Client) Capture(ctx context.Context, ids []snapshot.LiveID) (snapshot.Sn
 	}
 	budget, blockBudget := 16384, 16384
 	for _, id := range ids {
-		var (
-			s          snapshot.Session
-			err        error
-			b, bb      int
-			attemptRep snapshot.Report
-		)
-		for range captureAttempts {
-			// Work on copies so a discarded attempt leaves no budget or report residue.
-			b, bb, attemptRep = budget, blockBudget, report
-			s, err = c.captureSession(ctx, id, &b, &bb, &attemptRep)
-			if !errors.Is(err, errViewRaced) {
+		var s snapshot.Session
+		var err error
+		for attempt := range captureAttempts {
+			if attempt > 0 {
+				pause(ctx, captureRetryDelay)
+			}
+			// A raced attempt fails before it spends budget or touches report.
+			if s, err = c.captureSession(ctx, id, &budget, &blockBudget, &report); !errors.Is(err, errViewRaced) {
 				break
 			}
-			pause(ctx, captureRetryDelay)
+		}
+		if errors.Is(err, errViewRaced) {
+			err = fmt.Errorf("after %d attempts: %w", captureAttempts, err)
 		}
 		if err != nil {
 			return out, report, err
 		}
-		budget, blockBudget, report = b, bb, attemptRep
 		out.Sessions = append(out.Sessions, s)
 	}
 	_, err := out.Inventory()
@@ -137,7 +135,6 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 	if len(listed.Blocks) > *blockBudget {
 		return snapshot.Session{}, errors.New("too many registered blocks")
 	}
-	*blockBudget -= len(listed.Blocks)
 	registered := make(map[snapshot.LiveID]listedBlock, len(listed.Blocks))
 	for _, b := range listed.Blocks {
 		if b.ID == "" || len(b.ID) > 256 || b.Flavor == "" || len(b.Flavor) > 4096 {
@@ -151,6 +148,24 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 		}
 		registered[b.ID] = b
 	}
+	viewIDs := map[snapshot.LiveID]struct{}{}
+	for _, w := range view.Windows {
+		for _, layer := range w.Layers {
+			for _, b := range layer.Blocks {
+				reg, ok := registered[b.ID]
+				if !ok || reg.Placement != "placed" || reg.WindowID != w.ID || reg.Flavor != b.Flavor {
+					return snapshot.Session{}, fmt.Errorf("block %s differs: %w", b.ID, errViewRaced)
+				}
+				viewIDs[b.ID] = struct{}{}
+			}
+		}
+	}
+	for _, b := range listed.Blocks {
+		if _, ok := viewIDs[b.ID]; !ok && b.Placement == "placed" {
+			return snapshot.Session{}, fmt.Errorf("placed block %s missing from session.view: %w", b.ID, errViewRaced)
+		}
+	}
+	*blockBudget -= len(listed.Blocks)
 	s := snapshot.Session{ID: snapshot.SourceID(view.ID), Label: view.Label, ActiveWindow: snapshot.SourceID(view.Active)}
 	if len(view.Windows) > 64 {
 		return snapshot.Session{}, errors.New("too many windows")
@@ -159,10 +174,6 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 		window := snapshot.Window{ID: snapshot.SourceID(w.ID), Label: w.Label, Focus: snapshot.SourceID(w.Focus), Zoom: snapshot.SourceID(w.Zoom)}
 		for _, layer := range w.Layers {
 			for _, b := range layer.Blocks {
-				listed, ok := registered[b.ID]
-				if !ok || listed.Placement != "placed" || listed.WindowID != w.ID || listed.Flavor != b.Flavor {
-					return snapshot.Session{}, fmt.Errorf("block %s differs: %w", b.ID, errViewRaced)
-				}
 				delete(registered, b.ID)
 			}
 			if layer.Kind != "tiled" {
@@ -199,9 +210,7 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 		if _, ok := registered[b.ID]; !ok {
 			continue
 		}
-		if b.Placement != "detached" {
-			return snapshot.Session{}, fmt.Errorf("placed block %s missing from session.view: %w", b.ID, errViewRaced)
-		}
+		// Placed blocks were all found in the view, so what remains is detached.
 		report.Unsupported = append(report.Unsupported, snapshot.Unsupported{SessionID: s.ID, Kind: "detached", BlockIDs: []snapshot.SourceID{snapshot.SourceID(b.ID)}, Flavor: b.Flavor, Reason: "detached block is absent from window layouts"})
 	}
 	return s, nil
