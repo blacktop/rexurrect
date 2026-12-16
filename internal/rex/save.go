@@ -13,7 +13,10 @@ import (
 	"github.com/blacktop/rexurrect/internal/state"
 )
 
-const captureAttempts = 3
+const (
+	captureAttempts   = 3
+	captureRetryDelay = 100 * time.Millisecond
+)
 
 type serverIdentity struct {
 	RexVersion string `json:"rex_version"`

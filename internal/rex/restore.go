@@ -363,29 +363,36 @@ func (c Client) awaitNative(ctx context.Context, session snapshot.Session) (snap
 	settled := time.Now()
 	for {
 		observed, report, err := c.Capture(ctx, []snapshot.LiveID{snapshot.LiveID(session.ID)})
-		if err != nil {
-			return nil, snapshot.Snapshot{}, err
-		}
-		live, err := observed.Inventory()
-		if err != nil {
-			return nil, snapshot.Snapshot{}, err
-		}
-		if !maps.Equal(live, previous) {
-			previous, settled = live, time.Now()
-		}
-		ids := make(snapshot.IDMap, len(inventory))
-		for id, kind := range inventory {
-			if live[id] == kind {
-				ids[id] = snapshot.LiveID(id)
+		running := false
+		var ids snapshot.IDMap
+		if errors.Is(err, errViewRaced) {
+			// Rex is still adding restored panes; the pair is not settled yet.
+			previous, settled = nil, time.Now()
+		} else {
+			if err != nil {
+				return nil, snapshot.Snapshot{}, err
 			}
-		}
-		// A session Rex has listed but not yet populated has no panes and a
-		// stable shape; it must not settle into a record of its ID alone. A
-		// saved session with no panes is populated as soon as it is live.
-		populated := len(observed.Sessions) == 1 && (len(observed.Sessions[0].Blocks()) != 0 || len(inventory) == 1)
-		running := populated && len(report.CWDSubstitutions) == 0
-		if running && time.Since(settled) >= nativeSettle {
-			return ids, observed, nil
+			live, err := observed.Inventory()
+			if err != nil {
+				return nil, snapshot.Snapshot{}, err
+			}
+			if !maps.Equal(live, previous) {
+				previous, settled = live, time.Now()
+			}
+			ids = make(snapshot.IDMap, len(inventory))
+			for id, kind := range inventory {
+				if live[id] == kind {
+					ids[id] = snapshot.LiveID(id)
+				}
+			}
+			// A session Rex has listed but not yet populated has no panes and a
+			// stable shape; it must not settle into a record of its ID alone. A
+			// saved session with no panes is populated as soon as it is live.
+			populated := len(observed.Sessions) == 1 && (len(observed.Sessions[0].Blocks()) != 0 || len(inventory) == 1)
+			running = populated && len(report.CWDSubstitutions) == 0
+			if running && time.Since(settled) >= nativeSettle {
+				return ids, observed, nil
+			}
 		}
 		if ctx.Err() != nil {
 			return nil, snapshot.Snapshot{}, fmt.Errorf("waiting for the Rex server to restore session %s (%s): %w", session.ID, nativeProgress(running, len(ids), len(inventory)), ctx.Err())
