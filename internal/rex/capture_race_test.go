@@ -18,17 +18,20 @@ import (
 // a while, as when an app opens or closes a pane between the two calls. The
 // first RACES list_blocks answers include an extra placed block that
 // session.view did not have; the first GONES session.view answers include a
-// block that list_blocks no longer has. Rex is consistent afterwards. Every
-// pwd call is logged so tests can see whether a raced attempt read any cwd.
+// block that list_blocks no longer has. Rex is consistent afterwards. When
+// DUPLAYER is set, every view adds a floating layer that claims the tiled
+// block again. Every pwd call is logged so tests can see whether a raced
+// attempt read any cwd.
 const raceRexScript = `
 if [ "$1" != --server ] || [ "$2" != unix:///private/tmp/rex-client-test-unused ] || [ "$3" != --autostart=false ]; then exit 2; fi
 method=$8
 n=$(/bin/cat "$ROOT/n" 2>/dev/null || printf 0)
 case "$method" in
   session.view)
-    extra=
+    extra= layer=
     if [ "$n" -lt "$GONES" ]; then extra=',{"block_id":"gone","label":"terminal","flavor":"com.superlogical.terminal.shell"}'; fi
-    printf '{"session_id":"session","revision":1,"label":"saved","active_window_id":"window","windows":[{"window_id":"window","label":"shell","focused_block_id":"block","layers":[{"layer_id":"layer","kind":"tiled","layout":{"block_id":"block"},"blocks":[{"block_id":"block","label":"terminal","flavor":"com.superlogical.terminal.shell"}%s]}]}]}\n' "$extra" ;;
+    if [ -n "$DUPLAYER" ]; then layer=',{"layer_id":"float","kind":"floating","blocks":[{"block_id":"block","label":"terminal","flavor":"com.superlogical.terminal.shell"}]}'; fi
+    printf '{"session_id":"session","revision":1,"label":"saved","active_window_id":"window","windows":[{"window_id":"window","label":"shell","focused_block_id":"block","layers":[{"layer_id":"layer","kind":"tiled","layout":{"block_id":"block"},"blocks":[{"block_id":"block","label":"terminal","flavor":"com.superlogical.terminal.shell"}%s]}%s]}]}\n' "$extra" "$layer" ;;
   session.list_blocks)
     printf '%s\n' $((n + 1)) > "$ROOT/n"; printf 'x\n' >> "$ROOT/list.calls"
     extra=
@@ -40,14 +43,14 @@ case "$method" in
 esac
 `
 
-func raceClient(t *testing.T, races, gones string) (Client, string) {
+func raceClient(t *testing.T, races, gones string, env ...string) (Client, string) {
 	t.Helper()
 	root, err := snapshot.CanonicalCWD(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeLiveCWDResponses(t, root, "file://"+root, "", "")
-	return scriptClient(t, raceRexScript, "ROOT="+root, "RACES="+races, "GONES="+gones), root
+	return scriptClient(t, raceRexScript, append([]string{"ROOT=" + root, "RACES=" + races, "GONES=" + gones}, env...)...), root
 }
 
 // countLines reports how many lines name holds in root; a missing file is zero.
@@ -96,6 +99,22 @@ func TestCaptureRetriesWhenViewAndListDisagree(t *testing.T) {
 				t.Errorf("Capture(session) read %d pane cwds, want %d", got, tc.wantPWDCalls)
 			}
 		})
+	}
+}
+
+// A block claimed by two layers of one window is a malformed view, not a race
+// between the two calls, so Capture refuses it at once and reads no cwd.
+func TestCaptureRefusesBlockInTwoLayers(t *testing.T) {
+	c, root := raceClient(t, "0", "0", "DUPLAYER=1")
+	_, _, err := c.Capture(t.Context(), []snapshot.LiveID{"session"})
+	if err == nil || errors.Is(err, errViewRaced) || !strings.Contains(err.Error(), "block block appears twice in session.view") {
+		t.Fatalf("Capture(session) error = %v, want a refusal of the twice-claimed block", err)
+	}
+	if got := countLines(t, root, "list.calls"); got != 1 {
+		t.Errorf("Capture(session) called session.list_blocks %d times, want 1", got)
+	}
+	if got := countLines(t, root, "pwd.calls"); got != 0 {
+		t.Errorf("Capture(session) read %d pane cwds, want 0", got)
 	}
 }
 

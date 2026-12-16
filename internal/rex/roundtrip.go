@@ -152,6 +152,9 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 	for _, w := range view.Windows {
 		for _, layer := range w.Layers {
 			for _, b := range layer.Blocks {
+				if _, dup := viewIDs[b.ID]; dup {
+					return snapshot.Session{}, fmt.Errorf("block %s appears twice in session.view", b.ID)
+				}
 				reg, ok := registered[b.ID]
 				if !ok || reg.Placement != "placed" || reg.WindowID != w.ID || reg.Flavor != b.Flavor {
 					return snapshot.Session{}, fmt.Errorf("block %s differs: %w", b.ID, errViewRaced)
@@ -190,9 +193,6 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 			window.LayerID = snapshot.SourceID(layer.ID)
 			blocks := make(map[snapshot.LiveID]blockView, len(layer.Blocks))
 			for _, b := range layer.Blocks {
-				if _, ok := blocks[b.ID]; ok {
-					return snapshot.Session{}, errors.New("duplicate block inventory")
-				}
 				blocks[b.ID] = b
 			}
 			window.Layout, err = c.captureNode(ctx, id, layer.Layout, blocks, 0, budget, report)

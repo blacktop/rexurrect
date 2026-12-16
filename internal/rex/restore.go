@@ -363,11 +363,11 @@ func (c Client) awaitNative(ctx context.Context, session snapshot.Session) (snap
 	settled := time.Now()
 	for {
 		observed, report, err := c.Capture(ctx, []snapshot.LiveID{snapshot.LiveID(session.ID)})
-		running := false
-		var ids snapshot.IDMap
+		var progress string
 		if errors.Is(err, errViewRaced) {
 			// Rex is still adding restored panes; the pair is not settled yet.
 			previous, settled = nil, time.Now()
+			progress = err.Error()
 		} else {
 			if err != nil {
 				return nil, snapshot.Snapshot{}, err
@@ -379,7 +379,7 @@ func (c Client) awaitNative(ctx context.Context, session snapshot.Session) (snap
 			if !maps.Equal(live, previous) {
 				previous, settled = live, time.Now()
 			}
-			ids = make(snapshot.IDMap, len(inventory))
+			ids := make(snapshot.IDMap, len(inventory))
 			for id, kind := range inventory {
 				if live[id] == kind {
 					ids[id] = snapshot.LiveID(id)
@@ -389,16 +389,17 @@ func (c Client) awaitNative(ctx context.Context, session snapshot.Session) (snap
 			// stable shape; it must not settle into a record of its ID alone. A
 			// saved session with no panes is populated as soon as it is live.
 			populated := len(observed.Sessions) == 1 && (len(observed.Sessions[0].Blocks()) != 0 || len(inventory) == 1)
-			running = populated && len(report.CWDSubstitutions) == 0
+			running := populated && len(report.CWDSubstitutions) == 0
 			if running && time.Since(settled) >= nativeSettle {
 				return ids, observed, nil
 			}
+			progress = nativeProgress(running, len(ids), len(inventory))
 		}
 		if ctx.Err() != nil {
-			return nil, snapshot.Snapshot{}, fmt.Errorf("waiting for the Rex server to restore session %s (%s): %w", session.ID, nativeProgress(running, len(ids), len(inventory)), ctx.Err())
+			return nil, snapshot.Snapshot{}, fmt.Errorf("waiting for the Rex server to restore session %s (%s): %w", session.ID, progress, ctx.Err())
 		}
 		if time.Now().After(deadline) {
-			return nil, snapshot.Snapshot{}, fmt.Errorf("the Rex server is still restoring session %s (%s); retry later", session.ID, nativeProgress(running, len(ids), len(inventory)))
+			return nil, snapshot.Snapshot{}, fmt.Errorf("the Rex server is still restoring session %s (%s); retry later", session.ID, progress)
 		}
 		pause(ctx, nativeReadyPoll)
 	}
