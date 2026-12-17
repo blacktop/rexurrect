@@ -685,6 +685,16 @@ func checkLaunch(t *testing.T, bin string, tc launchCase, path string, args ...s
 		}
 		return
 	}
+	if tc.agent != 0 {
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("launcher cleared the receipt of a failed agent: %q: %v", data, err)
+		}
+		kept := fmt.Sprintf("%s exited with status %d; not clearing the receipt of this pane", tc.command, tc.agent)
+		if !strings.Contains(string(out), kept) {
+			t.Fatalf("launcher output %q, want %q", out, kept)
+		}
+		return
+	}
 	r := agentReceipt(1, "")
 	want := strings.Join([]string{
 		"receipt", "clear", "--server", "unix:///private/tmp/rex-plugin-test-unused",
@@ -739,9 +749,8 @@ func TestPluginShellHelpers(t *testing.T) {
 	launcher := filepath.Join(bin, "rexurrect-launch")
 	cases := []launchCase{
 		ownedCodex("success", 0, 0, 0),
-		ownedCodex("agent-failed", 7, 0, 7),
+		ownedCodex("agent-failed", 7, 9, 7),
 		ownedCodex("clear-failed", 0, 9, 9),
-		ownedCodex("both-failed", 7, 9, 9),
 		{name: "explicit-no-daemon", host: "codex", command: "codex", owner: "codex", effort: "high",
 			args: append([]string{"--no-daemon"}, codexArgs...)},
 		{name: "literal-no-daemon", host: "codex", command: "codex", owner: "codex", effort: "high",

@@ -7,7 +7,7 @@
 # plugin README; the summary is: ownership markers RR_HOST, RR_HARNESS, and the
 # launcher's pid RR_LAUNCHER_PID go to the agent, nested or foreign launches
 # get blank markers, Codex runs with --no-daemon inside Rex, and the pane's
-# receipt is cleared after exit.
+# receipt is cleared only after a clean exit.
 set -eu
 
 rr_usage() {
@@ -129,10 +129,16 @@ if ! command -v "$rr_agent" >/dev/null 2>&1; then
 	printf 'rexurrect-launch: %s: command not found; the receipt of this pane is kept\n' "$rr_agent" >&2
 	exit 127
 fi
-rr_status=0
+# A failed agent did not end its conversation on purpose, so its receipt
+# stays for the next restart.
 RR_HOST=$rr_host RR_HARNESS=$rr_command RR_LAUNCHER_PID=$$ RR_MODEL=$rr_model RR_EFFORT=$rr_effort \
 	REXURRECT_SERVER=$rr_server REXURRECT_STATE_DIR=$rr_state \
-	"$rr_agent" "$@" || rr_status=$?
+	"$rr_agent" "$@" || {
+		rr_status=$?
+		printf 'rexurrect-launch: %s exited with status %s; not clearing the receipt of this pane\n' \
+			"$rr_command" "$rr_status" >&2
+		exit "$rr_status"
+	}
 
 # The SessionEnd hook is capped by its host; this second attempt waits the
 # normal lock time and only clears a receipt registered under this command.
@@ -140,4 +146,3 @@ if command -v rexurrect >/dev/null 2>&1; then
 	rexurrect receipt clear --server "$rr_server" --state-dir "$rr_state" \
 		--block "$REX_BLOCK" --command "$rr_command" || exit $?
 fi
-exit "$rr_status"

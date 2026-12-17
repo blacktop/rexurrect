@@ -124,15 +124,19 @@ What the launcher does:
   the arguments as defaults for the hook, because the hook payloads omit the
   effort and Claude's may omit the model. omp ignores both. The agy hook uses
   only the model, and only when its payload names none.
-- After the agent exits, clears the pane's receipt registered under this
-  command name with rexurrect's normal lock wait. The SessionEnd hook is a
-  best-effort first attempt under its host's short deadline; this is the
-  backstop.
+- After the agent exits with status 0, clears the pane's receipt registered
+  under this command name with rexurrect's normal lock wait. The SessionEnd
+  hook is a best-effort first attempt under its host's short deadline; this is
+  the backstop.
+- After the agent exits with any other status, says so and does not clear the
+  receipt, so the next restart resumes the conversation again: a resume that
+  failed before the network was up, or a killed agent, did not end the
+  conversation on purpose.
 - When the agent cannot be executed (its binary is missing or not
   executable, as during an update), says so, exits 127 and keeps the pane's
   receipt: no session ran, so the receipt still names what to resume.
 - Preserves the arguments, the environment, and the exit status. A failed
-  cleanup returns its own error instead of the agent's status.
+  cleanup after a clean exit returns its own error.
 
 To launch an executable that is not the PATH `codex`, `claude`, `omp`, or
 `agy`, set `REXURRECT_CODEX`, `REXURRECT_CLAUDE`, `REXURRECT_OMP`, or
@@ -176,7 +180,7 @@ turn, at the cost of one `rexurrect receipt set` call before the turn's first
 model call. A subagent's turns carry no user prompt, so subagents leave the
 pane's receipt alone. The hook waits at most 3 s for the state lock and always
 answers agy with `{}`, so a failed registration never stops a turn; the next
-turn registers again. The launcher clears the receipt after agy exits.
+turn registers again. The launcher clears the receipt after agy exits cleanly.
 
 The receipt records agy's model ID, such as `gemini-4-neon-high`, which already
 names the effort; agy refuses an `--effort` that differs from it, so no effort
@@ -202,7 +206,7 @@ the launcher started registers: subagents, `omp -p`, and any other omp that
 inherits the pane, such as one started from an agent's tool shell or an
 editor, never touch the receipt. On exit the extension aborts a registration
 still waiting for the receipt lock and clears the receipt; the launcher clears
-again after omp exits if that was missed. After a restart, rexurrect types
+again after omp exits cleanly if that was missed. After a restart, rexurrect types
 `omp --resume <session-id>`.
 
 ## Record running commands
