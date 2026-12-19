@@ -374,7 +374,7 @@ func TestAutoCyclePrivateServerRecovery(t *testing.T) {
 					if err := s.client.configureSession(t.Context(), first, ids); err != nil {
 						t.Fatal(err)
 					}
-					if err := s.client.verifyRestored(t.Context(), first, ids, false); err != nil {
+					if err := s.client.verifyRestored(t.Context(), first, ids, false, nil); err != nil {
 						t.Fatal(err)
 					}
 					record("complete", ids)

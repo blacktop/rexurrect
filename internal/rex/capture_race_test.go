@@ -36,6 +36,10 @@ case "$method" in
     printf '%s\n' $((n + 1)) > "$ROOT/n"; printf 'x\n' >> "$ROOT/list.calls"
     extra=
     if [ "$n" -lt "$RACES" ]; then extra=',{"block_id":"new","label":"terminal","flavor":"com.superlogical.terminal.shell","placement":"placed","window_id":"window"}'; fi
+    if [ -n "$EXTRA_PLACEMENT" ]; then
+      extra=',{"block_id":"new","flavor":"plugin",
+        "placement":"'"$EXTRA_PLACEMENT"'","window_id":"window"}'
+    fi
     printf '{"blocks":[{"block_id":"block","label":"terminal","flavor":"com.superlogical.terminal.shell","placement":"placed","window_id":"window"}%s]}\n' "$extra" ;;
   com.superlogical.terminal.pwd) printf 'x\n' >> "$ROOT/pwd.calls"; /bin/cat "$ROOT/pwd.json" ;;
   com.superlogical.terminal.process) /bin/cat "$ROOT/process.json" ;;
@@ -125,7 +129,7 @@ func TestAwaitNativeKeepsPollingWhileViewRaces(t *testing.T) {
 	session := snapshot.Session{ID: "session", Label: "saved", ActiveWindow: "window", Windows: []snapshot.Window{{ID: "window", LayerID: "layer", Focus: "block", Layout: snapshot.Node{Block: &snapshot.Block{ID: "block", CWD: "/"}}}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*nativeSettle+5*time.Second)
 	defer cancel()
-	ids, _, err := c.awaitNative(ctx, session)
+	ids, _, err := c.awaitNative(ctx, session, nil)
 	if err != nil || !maps.Equal(ids, snapshot.IDMap{"session": "session", "window": "window", "layer": "layer", "block": "block"}) {
 		t.Fatalf("awaitNative(session) = %v, %v; want the live IDs after the race clears", ids, err)
 	}

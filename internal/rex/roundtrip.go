@@ -120,8 +120,29 @@ func (c Client) Capture(ctx context.Context, ids []snapshot.LiveID) (snapshot.Sn
 // because a block moved between the calls; a fresh pair is usually consistent.
 var errViewRaced = errors.New("session.view and session.list_blocks disagree")
 
+func registeredBlocks(blocks []listedBlock) (map[snapshot.LiveID]*listedBlock, error) {
+	registered := make(map[snapshot.LiveID]*listedBlock, len(blocks))
+	for i := range blocks {
+		block := &blocks[i]
+		if block.ID == "" || len(block.ID) > 256 || block.Flavor == "" || len(block.Flavor) > 4096 {
+			return nil, errors.New("invalid registered block")
+		}
+		if _, ok := registered[block.ID]; ok {
+			return nil, fmt.Errorf("duplicate registered block %s", block.ID)
+		}
+		if block.Placement == "" || block.Placement == "placed" && block.WindowID == "" ||
+			block.Placement == "detached" && block.WindowID != "" {
+			return nil, fmt.Errorf("invalid registered block placement for %s", block.ID)
+		}
+		registered[block.ID] = block
+	}
+	return registered, nil
+}
+
 // captureSession builds one session from a session.view and session.list_blocks pair.
-func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, blockBudget *int, report *snapshot.Report) (snapshot.Session, error) {
+func (c Client) captureSession(
+	ctx context.Context, id snapshot.LiveID, budget, blockBudget *int, report *snapshot.Report,
+) (snapshot.Session, error) {
 	view, err := c.view(ctx, id)
 	if err != nil {
 		return snapshot.Session{}, err
@@ -135,36 +156,26 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 	if len(listed.Blocks) > *blockBudget {
 		return snapshot.Session{}, errors.New("too many registered blocks")
 	}
-	registered := make(map[snapshot.LiveID]listedBlock, len(listed.Blocks))
-	for _, b := range listed.Blocks {
-		if b.ID == "" || len(b.ID) > 256 || b.Flavor == "" || len(b.Flavor) > 4096 {
-			return snapshot.Session{}, errors.New("invalid registered block")
-		}
-		if _, ok := registered[b.ID]; ok {
-			return snapshot.Session{}, errors.New("duplicate registered block")
-		}
-		if b.Placement != "placed" && b.Placement != "detached" || (b.Placement == "detached") != (b.WindowID == "") {
-			return snapshot.Session{}, errors.New("invalid registered block placement")
-		}
-		registered[b.ID] = b
+	registered, err := registeredBlocks(listed.Blocks)
+	if err != nil {
+		return snapshot.Session{}, err
 	}
-	viewIDs := map[snapshot.LiveID]struct{}{}
 	for _, w := range view.Windows {
 		for _, layer := range w.Layers {
 			for _, b := range layer.Blocks {
-				if _, dup := viewIDs[b.ID]; dup {
+				reg, known := registered[b.ID]
+				if known && reg == nil {
 					return snapshot.Session{}, fmt.Errorf("block %s appears twice in session.view", b.ID)
 				}
-				reg, ok := registered[b.ID]
-				if !ok || reg.Placement != "placed" || reg.WindowID != w.ID || reg.Flavor != b.Flavor {
+				if !known || reg.Placement != "placed" || reg.WindowID != w.ID || reg.Flavor != b.Flavor {
 					return snapshot.Session{}, fmt.Errorf("block %s differs: %w", b.ID, errViewRaced)
 				}
-				viewIDs[b.ID] = struct{}{}
+				registered[b.ID] = nil
 			}
 		}
 	}
 	for _, b := range listed.Blocks {
-		if _, ok := viewIDs[b.ID]; !ok && b.Placement == "placed" {
+		if b.Placement == "placed" && registered[b.ID] != nil {
 			return snapshot.Session{}, fmt.Errorf("placed block %s missing from session.view: %w", b.ID, errViewRaced)
 		}
 	}
@@ -176,9 +187,6 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 	for _, w := range view.Windows {
 		window := snapshot.Window{ID: snapshot.SourceID(w.ID), Label: w.Label, Focus: snapshot.SourceID(w.Focus), Zoom: snapshot.SourceID(w.Zoom)}
 		for _, layer := range w.Layers {
-			for _, b := range layer.Blocks {
-				delete(registered, b.ID)
-			}
 			if layer.Kind != "tiled" {
 				u := snapshot.Unsupported{SessionID: s.ID, WindowID: window.ID, LayerID: snapshot.SourceID(layer.ID), Kind: layer.Kind, Reason: "only the tiled base layer is supported"}
 				for _, b := range layer.Blocks {
@@ -194,6 +202,13 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 			blocks := make(map[snapshot.LiveID]blockView, len(layer.Blocks))
 			for _, b := range layer.Blocks {
 				blocks[b.ID] = b
+				if b.Flavor != shellFlavor {
+					report.Unsupported = append(report.Unsupported, snapshot.Unsupported{
+						SessionID: s.ID, WindowID: window.ID, LayerID: window.LayerID,
+						Kind: "tiled", BlockIDs: []snapshot.SourceID{snapshot.SourceID(b.ID)},
+						Flavor: b.Flavor, Reason: "rebuild as a plain shell in the home directory",
+					})
+				}
 			}
 			window.Layout, err = c.captureNode(ctx, id, layer.Layout, blocks, 0, budget, report)
 			if err != nil {
@@ -207,11 +222,22 @@ func (c Client) captureSession(ctx context.Context, id snapshot.LiveID, budget, 
 		s.Windows = append(s.Windows, window)
 	}
 	for _, b := range listed.Blocks {
-		if _, ok := registered[b.ID]; !ok {
+		if b.Placement == "placed" {
 			continue
 		}
-		// Placed blocks were all found in the view, so what remains is detached.
-		report.Unsupported = append(report.Unsupported, snapshot.Unsupported{SessionID: s.ID, Kind: "detached", BlockIDs: []snapshot.SourceID{snapshot.SourceID(b.ID)}, Flavor: b.Flavor, Reason: "detached block is absent from window layouts"})
+		reason := "detached block is absent from window layouts"
+		if b.Placement != "detached" {
+			reason = fmt.Sprintf("unknown placement %.*q treated as detached",
+				snapshot.MaxUnsupportedReasonBytes, b.Placement)
+			if len(reason) > snapshot.MaxUnsupportedReasonBytes {
+				reason = fmt.Sprintf("unknown placement treated as detached (%d bytes omitted)",
+					len(b.Placement))
+			}
+		}
+		report.Unsupported = append(report.Unsupported, snapshot.Unsupported{
+			SessionID: s.ID, Kind: "detached", BlockIDs: []snapshot.SourceID{snapshot.SourceID(b.ID)},
+			Flavor: b.Flavor, Reason: reason,
+		})
 	}
 	return s, nil
 }
@@ -263,11 +289,17 @@ func (c Client) captureNode(ctx context.Context, session snapshot.LiveID, n view
 		return snapshot.Node{Split: &snapshot.Split{ID: snapshot.SourceID(p.ID), Direction: p.Direction, Ratio: p.Ratio, Before: before, After: after}}, nil
 	}
 	b, ok := blocks[n.BlockID]
-	if !ok || b.Flavor != shellFlavor {
-		return snapshot.Node{}, fmt.Errorf("missing or unsupported shell block %s", n.BlockID)
+	if !ok {
+		return snapshot.Node{}, fmt.Errorf("missing tiled block %s", n.BlockID)
 	}
 	delete(blocks, n.BlockID)
-	cwd, err := c.captureCWD(ctx, session, n.BlockID, report)
+	var cwd string
+	var err error
+	if b.Flavor == shellFlavor {
+		cwd, err = c.captureCWD(ctx, session, n.BlockID, report)
+	} else {
+		cwd, err = snapshot.HomeCWD()
+	}
 	if err != nil {
 		return snapshot.Node{}, err
 	}

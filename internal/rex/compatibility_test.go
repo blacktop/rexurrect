@@ -319,6 +319,7 @@ esac
 // by this version, makes the released restore create the session and type its
 // legacy command before it discovers the store it cannot read.
 func TestReleasedRestoreTransitionalPrivateServer(t *testing.T) {
+	requireLoginShell(t)
 	const base = "58c87d78a714f351c4bc5459c42e27fe59921bc7"
 	s := newIsolatedServer(t)
 	_, _, cli := buildBaseTools(t, base)

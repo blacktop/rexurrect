@@ -189,7 +189,7 @@ func (c Client) restoreSaved(ctx context.Context, store *state.Store, e state.En
 		if err := mapView(session, view, ids); err != nil {
 			return out, err
 		}
-		if err := c.verifyRestored(ctx, session, ids, true); err != nil {
+		if err := c.verifyRestored(ctx, session, ids, true, nil); err != nil {
 			return out, fmt.Errorf("created session topology: %w", err)
 		}
 		if r.Outcome != "configuring" {
@@ -208,7 +208,7 @@ func (c Client) restoreSaved(ctx context.Context, store *state.Store, e state.En
 		if err := c.configureSession(ctx, session, ids); err != nil {
 			return out, err
 		}
-		if err := c.verifyRestored(ctx, session, ids, false); err != nil {
+		if err := c.verifyRestored(ctx, session, ids, false, nil); err != nil {
 			return out, err
 		}
 		if err := c.rebindReceipts(ctx, store, target.HostID, session, ids); err != nil {
@@ -231,6 +231,7 @@ func (c Client) restoreSaved(ctx context.Context, store *state.Store, e state.En
 // or not an earlier cycle recorded it.
 func (c Client) verifyRecorded(ctx context.Context, e state.Envelope, latest map[snapshot.SourceID]state.JournalRecord, recordedCWD map[snapshot.SourceID]string, policy nativePolicy) error {
 	var live []snapshot.LiveID
+	replaced := substitutionsIn(e.Report)
 	for _, session := range e.Snapshot.Sessions {
 		r := latest[session.ID]
 		if r.Outcome == "native" && policy == acceptLiveState {
@@ -252,7 +253,12 @@ func (c Client) verifyRecorded(ctx context.Context, e state.Envelope, latest map
 		if err != nil {
 			return err
 		}
-		if err := c.verifyRestored(ctx, session, r.IDMap, r.Outcome == "configuring"); err != nil {
+		var native tiledSubstitutions
+		if r.Outcome == "native" {
+			native = replaced
+		}
+		configuring := r.Outcome == "configuring"
+		if err := c.verifyRestored(ctx, session, r.IDMap, configuring, native); err != nil {
 			id := r.IDMap[session.ID]
 			listed, listErr := c.List(ctx)
 			if listErr == nil && !slices.Contains(listed, id) {
@@ -290,11 +296,12 @@ func (c Client) decideNative(ctx context.Context, e state.Envelope, latest map[s
 		return nil, err
 	}
 	var kept []nativeKeep
+	replaced := substitutionsIn(e.Report)
 	for _, session := range pending {
 		if !slices.Contains(live, snapshot.LiveID(session.ID)) {
 			continue
 		}
-		ids, observed, err := c.awaitNative(ctx, session)
+		ids, observed, err := c.awaitNative(ctx, session, replaced)
 		if err != nil {
 			return nil, err
 		}
@@ -353,12 +360,15 @@ const (
 // in the session has changed for nativeSettle. It returns the saved IDs that
 // are live and the capture they came from, so the map and any comparison
 // agree.
-func (c Client) awaitNative(ctx context.Context, session snapshot.Session) (snapshot.IDMap, snapshot.Snapshot, error) {
+func (c Client) awaitNative(
+	ctx context.Context, session snapshot.Session, saved tiledSubstitutions,
+) (snapshot.IDMap, snapshot.Snapshot, error) {
 	inventory, err := snapshot.Single(session).Inventory()
 	if err != nil {
 		return nil, snapshot.Snapshot{}, err
 	}
 	deadline := time.Now().Add(nativeReadyWait)
+	expectsShell := len(saved.shells(session.Blocks())) != 0
 	var previous map[snapshot.SourceID]string
 	settled := time.Now()
 	for {
@@ -380,15 +390,16 @@ func (c Client) awaitNative(ctx context.Context, session snapshot.Session) (snap
 				previous, settled = live, time.Now()
 			}
 			ids := make(snapshot.IDMap, len(inventory))
+			current := substitutionsIn(&report)
 			for id, kind := range inventory {
-				if live[id] == kind {
+				if live[id] == kind && current[id] == saved[id] {
 					ids[id] = snapshot.LiveID(id)
 				}
 			}
-			// A session Rex has listed but not yet populated has no panes and a
-			// stable shape; it must not settle into a record of its ID alone. A
-			// saved session with no panes is populated as soon as it is live.
-			populated := len(observed.Sessions) == 1 && (len(observed.Sessions[0].Blocks()) != 0 || len(inventory) == 1)
+			// Rex can omit every non-shell pane. Only a saved shell gives us
+			// reason to wait for an empty session to populate.
+			populated := len(observed.Sessions) == 1 &&
+				(!expectsShell || len(observed.Sessions[0].Blocks()) != 0)
 			running := populated && len(report.CWDSubstitutions) == 0
 			if running && time.Since(settled) >= nativeSettle {
 				return ids, observed, nil
@@ -511,7 +522,10 @@ func (c Client) findOperation(ctx context.Context, marker string) (snapshot.Live
 	return match, nil
 }
 
-func (c Client) verifyRestored(ctx context.Context, session snapshot.Session, ids snapshot.IDMap, configuring bool) error {
+func (c Client) verifyRestored(
+	ctx context.Context, session snapshot.Session, ids snapshot.IDMap,
+	configuring bool, native tiledSubstitutions,
+) error {
 	observed, report, err := c.Capture(ctx, []snapshot.LiveID{ids[session.ID]})
 	if err != nil {
 		return err
@@ -519,8 +533,15 @@ func (c Client) verifyRestored(ctx context.Context, session snapshot.Session, id
 	if len(report.CWDSubstitutions) != 0 {
 		return fmt.Errorf("restored block %s still has no observable cwd", report.CWDSubstitutions[0].BlockID)
 	}
-	if len(report.Unsupported) != 0 || len(observed.Sessions) != 1 || len(observed.Sessions[0].Windows) != len(session.Windows) {
+	current := substitutionsIn(&report)
+	if len(report.Unsupported) != len(current) || len(observed.Sessions) != 1 ||
+		len(observed.Sessions[0].Windows) != len(session.Windows) {
 		return errors.New("created session contains unexpected resources")
+	}
+	for _, block := range session.Blocks() {
+		if current[snapshot.SourceID(ids[block.ID])] != native[block.ID] {
+			return fmt.Errorf("restored block %s has a different flavor", block.ID)
+		}
 	}
 	if configuring {
 		// Only the fields about to be set may differ before configuration.

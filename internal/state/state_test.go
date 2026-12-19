@@ -66,6 +66,45 @@ func files(t *testing.T, dir string) map[string]string {
 	return out
 }
 
+func TestTiledSubstitutionValidation(t *testing.T) {
+	e := fixture()
+	block := &snapshot.Block{ID: "block", CWD: "/"}
+	e.Snapshot.Sessions[0].ActiveWindow = "window"
+	e.Snapshot.Sessions[0].Windows = []snapshot.Window{{
+		ID: "window", LayerID: "layer", Focus: block.ID, Layout: snapshot.Node{Block: block},
+	}}
+	entry := snapshot.Unsupported{
+		SessionID: "session", WindowID: "window", LayerID: "layer",
+		Kind: "tiled", BlockIDs: []snapshot.SourceID{block.ID}, Flavor: "plugin", Reason: "shell",
+	}
+	e.Report.Unsupported = []snapshot.Unsupported{entry}
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*snapshot.Unsupported){
+		func(u *snapshot.Unsupported) { u.LayerID = "wrong" },
+		func(u *snapshot.Unsupported) { u.BlockIDs = []snapshot.SourceID{"missing"} },
+		func(u *snapshot.Unsupported) { u.BlockIDs = nil },
+		func(u *snapshot.Unsupported) { u.Flavor = "" },
+	} {
+		invalid := entry
+		change(&invalid)
+		e.Report.Unsupported = []snapshot.Unsupported{invalid}
+		if err := e.Validate(); err == nil {
+			t.Fatalf("accepted invalid substitution %+v", invalid)
+		}
+	}
+	e.Report.Unsupported = []snapshot.Unsupported{entry, entry}
+	if err := e.Validate(); err == nil {
+		t.Fatal("accepted two substitutions for the same block")
+	}
+	e.Report.Unsupported = []snapshot.Unsupported{entry}
+	block.Foreground = "make test"
+	if err := e.Validate(); err == nil {
+		t.Fatal("accepted a command on a replacement shell")
+	}
+}
+
 func TestLoadRejectsInvalidGenerations(t *testing.T) {
 	mutate := func(change func(*Envelope)) []byte {
 		e := fixture()

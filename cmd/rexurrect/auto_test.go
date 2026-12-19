@@ -100,11 +100,31 @@ func TestAutoBinaryPrivateServer(t *testing.T) {
 		}
 	}
 	var created struct {
-		ID snapshot.LiveID `json:"session_id"`
+		ID      snapshot.LiveID `json:"session_id"`
+		Windows []struct {
+			Blocks []snapshot.LiveID `json:"block_ids"`
+		} `json:"initial_windows"`
 	}
-	if err := client.Call(t.Context(), "session.create", map[string]any{"label": "binary-test", "initial_windows": []any{map[string]any{"window_label": "shell", "layout": map[string]any{"block": map[string]any{"flavor": "com.superlogical.terminal.shell", "options": map[string]any{"shell": "/bin/sh", "login": false, "cwd": root}}}}}}, &created); err != nil {
+	const filesystem = "com.superlogical.fs.fs"
+	split := map[string]any{
+		"direction": "horizontal", "ratio": 0.5,
+		"before": map[string]any{"block": map[string]any{
+			"flavor":  "com.superlogical.terminal.shell",
+			"options": map[string]any{"shell": "/bin/sh", "login": false, "cwd": root},
+		}},
+		"after": map[string]any{"block": map[string]any{"flavor": filesystem}},
+	}
+	args := map[string]any{"label": "binary-test", "initial_windows": []any{
+		map[string]any{"window_label": "shell", "layout": map[string]any{"split": split}},
+	}}
+	if err := client.Call(t.Context(), "session.create", args, &created); err != nil {
 		t.Fatal(err)
 	}
+	if len(created.Windows) != 1 || len(created.Windows[0].Blocks) != 2 {
+		t.Fatalf("mixed fixture: %+v", created)
+	}
+	files := created.Windows[0].Blocks[1]
+	shells := []snapshot.LiveID{created.Windows[0].Blocks[0]}
 	if !t.Run("default-terminal", func(t *testing.T) {
 		if os.Getenv("REXURRECT_SKIP_LOGIN_SHELL") == "1" {
 			t.Skip("REXURRECT_SKIP_LOGIN_SHELL=1: the real login-shell test must run outside an agent sandbox")
@@ -118,6 +138,7 @@ func TestAutoBinaryPrivateServer(t *testing.T) {
 		if len(window.Blocks) != 1 {
 			t.Fatalf("default terminal creation: %+v", window)
 		}
+		shells = append(shells, window.Blocks[0])
 		ctx, cancel := context.WithTimeout(t.Context(), rex.DefaultAutoWait)
 		defer cancel()
 		for {
@@ -185,6 +206,9 @@ func TestAutoBinaryPrivateServer(t *testing.T) {
 	if first.InstanceID == "" || first.RestoreOutcome != "not_started" {
 		t.Fatalf("first-run identity: %+v", first)
 	}
+	if len(first.CaptureUnsupported) != 1 || first.CaptureUnsupported[0].Flavor != filesystem {
+		t.Fatalf("missing filesystem substitution: %+v", first.CaptureUnsupported)
+	}
 	second := runAuto(client.Socket, rex.DefaultAutoWait.String(), "same_instance", 1, 0, true)
 	if second.InstanceID != first.InstanceID || second.RestoreOutcome != "not_started" {
 		t.Fatalf("same-instance identity: %+v", second)
@@ -205,8 +229,19 @@ func TestAutoBinaryPrivateServer(t *testing.T) {
 	if err := save.Run(); err != nil {
 		t.Fatalf("save --scrollback: %v\n%s%s", err, &saveOut, &saveErr)
 	}
-	if out := saveOut.String(); !strings.Contains(out, "Saved generation 2 ") || strings.Count(out, ": scrollback not captured (scrollback key: ") != 2 {
-		t.Fatalf("save output does not report the two skipped blocks:\n%s", out)
+	out := saveOut.String()
+	if !strings.Contains(out, "Saved generation 2 ") ||
+		!strings.Contains(out, string(files)+` ("`+filesystem+`")`) ||
+		!strings.Contains(out, "plain shell") {
+		t.Fatalf("save output omitted the filesystem replacement:\n%s", out)
+	}
+	if strings.Count(out, ": scrollback not captured") != len(shells) {
+		t.Fatalf("expected %d scrollback skips:\n%s", len(shells), out)
+	}
+	for _, block := range shells {
+		if !strings.Contains(out, string(block)+": scrollback not captured (scrollback key: ") {
+			t.Fatalf("save output omitted scrollback skip for %s:\n%s", block, out)
+		}
 	}
 	t.Logf("compiled auto saved generation 1, skipped an unchanged capture on private Rex PID %d, returned a structured nonzero unavailable outcome, and manual save reported its scrollback skips", server.Process.Pid)
 }

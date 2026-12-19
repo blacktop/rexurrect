@@ -222,7 +222,8 @@ func TestCaptureCWDRetries(t *testing.T) {
 			}
 			if len(want) != 0 {
 				ids := snapshot.IDMap{"session": "session", "window": "window", "layer": "layer", "block": "block"}
-				if err := c.verifyRestored(t.Context(), saved.Sessions[0], ids, false); err == nil || !strings.Contains(err.Error(), "still has no observable cwd") {
+				err := c.verifyRestored(t.Context(), saved.Sessions[0], ids, false, nil)
+				if err == nil || !strings.Contains(err.Error(), "still has no observable cwd") {
 					t.Fatalf("restore accepted a substituted observation: %v", err)
 				}
 			}

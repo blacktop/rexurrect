@@ -107,6 +107,10 @@ func (e Envelope) Validate() error {
 			delete(cwds, sub.BlockID)
 		}
 	}
+	return e.validateUnsupported(ids)
+}
+
+func (e Envelope) validateUnsupported(ids map[snapshot.SourceID]string) error {
 	windows := make(map[snapshot.SourceID]snapshot.SourceID)
 	for _, s := range e.Snapshot.Sessions {
 		for _, w := range s.Windows {
@@ -120,16 +124,30 @@ func (e Envelope) Validate() error {
 		ids[id] = kind
 		return nil
 	}
+	replacements := make(map[snapshot.SourceID]snapshot.Unsupported)
 	for _, u := range e.Report.Unsupported {
-		if ids[u.SessionID] != "session" || !bounded(u.Kind, 256) || !bounded(u.Reason, 4096) || len(u.Flavor) > 4096 || len(u.BlockIDs) > 16384 {
+		if ids[u.SessionID] != "session" || !bounded(u.Kind, 256) ||
+			!bounded(u.Reason, snapshot.MaxUnsupportedReasonBytes) ||
+			len(u.Flavor) > 4096 || len(u.BlockIDs) > 16384 {
 			return errors.New("invalid unsupported entry")
 		}
-		if u.Kind == "detached" {
+		switch u.Kind {
+		case "tiled":
+			if len(u.BlockIDs) != 1 || u.Flavor == "" {
+				return errors.New("invalid tiled block substitution")
+			}
+			id := u.BlockIDs[0]
+			if _, found := replacements[id]; found {
+				return fmt.Errorf("duplicate tiled block substitution for %s", id)
+			}
+			replacements[id] = u
+			continue
+		case "detached":
 			if u.WindowID != "" || u.LayerID != "" || len(u.BlockIDs) != 1 || u.Flavor == "" {
 				return errors.New("invalid unsupported detached block")
 			}
-		} else {
-			if u.Kind == "tiled" || windows[u.WindowID] != u.SessionID {
+		default:
+			if windows[u.WindowID] != u.SessionID {
 				return errors.New("invalid unsupported layer reference")
 			}
 			if err := add(u.LayerID, "layer"); err != nil {
@@ -141,6 +159,34 @@ func (e Envelope) Validate() error {
 				return err
 			}
 		}
+	}
+	if len(replacements) != 0 {
+		return e.validateReplacements(replacements)
+	}
+	return nil
+}
+
+func (e Envelope) validateReplacements(pending map[snapshot.SourceID]snapshot.Unsupported) error {
+	for _, session := range e.Snapshot.Sessions {
+		for _, window := range session.Windows {
+			for _, block := range window.Blocks() {
+				entry, ok := pending[block.ID]
+				if !ok {
+					continue
+				}
+				if entry.SessionID != session.ID || entry.WindowID != window.ID ||
+					entry.LayerID != window.LayerID {
+					return fmt.Errorf("wrong location for tiled block substitution %s", block.ID)
+				}
+				if block.AgentResume != nil || block.Foreground != "" || block.Scrollback != nil {
+					return fmt.Errorf("tiled block substitution %s carries replay data", block.ID)
+				}
+				delete(pending, block.ID)
+			}
+		}
+	}
+	for id := range pending {
+		return fmt.Errorf("missing tiled block for substitution %s", id)
 	}
 	return nil
 }

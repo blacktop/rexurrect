@@ -34,6 +34,7 @@ type AutoResult struct {
 	NotResumed                []state.AgentNotResumed      `json:"not_resumed,omitempty"`
 	ScrollbackSkipped         []snapshot.Skip              `json:"scrollback_skipped,omitempty"`
 	PrunedReceipts            []snapshot.SourceID          `json:"pruned_receipts,omitempty"`
+	CaptureUnsupported        []snapshot.Unsupported       `json:"capture_unsupported,omitempty"`
 	CaptureCWDSubstitutions   []snapshot.CWDSubstitution   `json:"capture_cwd_substitutions,omitempty"`
 	CaptureFocusSubstitutions []snapshot.FocusSubstitution `json:"capture_focus_substitutions,omitempty"`
 	CaptureScrollbackSkipped  []snapshot.Skip              `json:"capture_scrollback_skipped,omitempty"`
@@ -147,6 +148,7 @@ func (c Client) AutoCycle(ctx context.Context, dir string, wait, timeout time.Du
 	}
 	out.SavedGeneration = saved.Generation
 	out.PrunedReceipts = saved.Report.PrunedReceipts
+	out.CaptureUnsupported = saved.Report.Unsupported
 	out.CaptureCWDSubstitutions = saved.Report.CWDSubstitutions
 	out.CaptureFocusSubstitutions = saved.Report.FocusSubstitutions
 	out.CaptureScrollbackSkipped = saved.Report.ScrollbackSkipped

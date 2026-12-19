@@ -44,6 +44,21 @@ func printNative(w io.Writer, n int) error {
 	return err
 }
 
+func printUnsupported(w io.Writer, entries []snapshot.Unsupported) error {
+	for _, entry := range entries {
+		if entry.Kind != "tiled" && entry.Kind != "detached" {
+			continue
+		}
+		for _, block := range entry.BlockIDs {
+			_, err := fmt.Fprintf(w, "Block %s (%q): %s\n", block, entry.Flavor, entry.Reason)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func deliveryKind(kind string) string {
 	if kind == state.DeliveryReceipt {
 		return "resume command"
@@ -264,6 +279,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			textErr = errors.Join(textErr, err)
 		}
 		textErr = errors.Join(textErr, printFocusSubstitutions(stderr, result.CaptureFocusSubstitutions))
+		textErr = errors.Join(textErr, printUnsupported(stderr, result.CaptureUnsupported))
 		for _, d := range result.Deliveries {
 			if d.Outcome == state.DeliveryFailed {
 				textErr = errors.Join(textErr, printDeliveries(stderr, []state.Delivery{d}))
@@ -289,6 +305,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			err = errors.Join(err, printErr)
 		}
 		err = errors.Join(err, printFocusSubstitutions(stdout, saved.Report.FocusSubstitutions))
+		err = errors.Join(err, printUnsupported(stdout, saved.Report.Unsupported))
 		for _, id := range saved.Report.PrunedReceipts {
 			_, printErr := fmt.Fprintf(stdout, "Pruned receipt %s\n", id)
 			err = errors.Join(err, printErr)

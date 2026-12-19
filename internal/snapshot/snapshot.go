@@ -120,6 +120,8 @@ type Split struct {
 	After     Node     `json:"after"`
 }
 
+const MaxUnsupportedReasonBytes = 4096
+
 type Unsupported struct {
 	SessionID SourceID   `json:"session_source_id"`
 	WindowID  SourceID   `json:"window_source_id"`

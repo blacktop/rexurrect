@@ -214,6 +214,10 @@ form belongs to v3; encrypted scrollback references and the
 `foreground_skipped` report belong to v5. Publishing upgrades an older
 snapshot in place without changing what any of its receipts replay.
 
+The v5 capture report can also describe a tiled pane replaced by a shell.
+Earlier readers reject generations containing a `tiled` unsupported entry,
+including when the generation is the last-known-good copy.
+
 Downgrading cannot read newer generations and fails closed. The `8974b2e`
 reader rejects every v2 shape; `TestSnapshotV1Compatibility` compiles that exact
 reader and writer and checks `status`, `restore`, and `auto` preserve every
@@ -237,7 +241,21 @@ and canonical cwds; and each window's focused and zoomed block IDs. `horizontal`
 divides width, `vertical` divides height, and the ratio belongs to the before
 (left/top) child. Labels never serve as lookup identities.
 
-Capture first tries the terminal's `pwd` method. Its `pwd` field must be a
+For a tiled non-shell block, capture keeps the original ID, label, position,
+focus and zoom. A rebuild creates a default shell there in the user's canonical
+home directory. The replacement gets no receipt, foreground command or
+scrollback. Capture skips terminal calls for that block. Each substitution
+appears in `report.unsupported` with kind `tiled`, its session, window, layer,
+block ID and original flavor. Save prints the substitution. Automatic cycles
+include the report entries in `capture_unsupported`, even on an unchanged save.
+
+Rex's native restore decides which panes return in sessions it keeps.
+On Rex 1.0.2-preview.3 a private restart retained the neighboring terminal
+and dropped the filesystem block. A session containing only a filesystem
+block returned with zero windows. The next automatic save follows that live
+layout. A rebuild from the earlier snapshot still has both slots.
+
+For a shell, capture first tries the terminal's `pwd` method. Its `pwd` field must be a
 `file:` URL; only the decoded path is used, and the hostname is ignored. If
 that path is unusable, capture tries `process.foreground.cwd`, then
 `process.child.cwd`. Each candidate must be an absolute existing directory and
@@ -319,11 +337,12 @@ saved/
 
 Each generation is an envelope with `format_version: 1`, an increasing
 `generation`, UTC RFC3339 `captured_at`, `rex_version`, `commit`, `host_id`,
-`instance_id`, snapshot v2 in `snapshot`, and the capture's
+`instance_id`, a versioned `snapshot`, and the capture's
 unsupported report in `report`. The identity and build metadata describe the
 connected server, rather than merely the local CLI binary. Status reports these
 saved identities and counts supported sessions, windows, and blocks separately
-from unsupported report entries. It checks that the supplied endpoint is
+from unsupported report entries. A tiled replacement contributes both a plain
+shell and an unsupported entry. Status checks that the supplied endpoint is
 reachable and has the saved host ID; a new process instance after a restart is
 allowed. `--json` emits one JSON object. Any failure exits nonzero.
 
@@ -478,9 +497,9 @@ outstanding create and before creating anything, when some saved session
 still has no journal record. A saved session whose ID is live is recorded in
 the journal with outcome `native` and an ID map from each saved ID that is
 live to itself. Rex creates restored blocks in the background after the
-server answers, so the record waits until Rex is done: every pane in the
+server answers, so the record waits until Rex is done. Every shell in the
 capture reports its working directory and nothing in the session has changed
-for two seconds (a saved session without panes is done once it is live and
+for two seconds (a saved session without shells is done once it is live and
 quiet). Rex's own snapshot is newer than the saved generation, so panes added
 after the save come back and panes closed after it stay closed, which is why
 the saved inventory alone cannot say when Rex is done; the automatic cycle
@@ -800,7 +819,7 @@ legacy entry for the same block.
 Save copies a live block's receipt into its optional `agent_resume` field and
 reports removed block IDs in `report.pruned_receipts`. It prunes the receipt
 store only after publishing the snapshot; a rejected save leaves receipts
-intact. Receipts for live unsupported layers or detached blocks remain stored
+intact. Receipts for live unsupported layers, non-shell panes or detached blocks remain stored
 but are not replayed. Every present receipt is validated and must match its
 enclosing session/block. A bounded, otherwise valid unknown legacy harness is
 retained as snapshot metadata and restored as a plain terminal. Strict
@@ -1384,9 +1403,10 @@ run does not establish lifecycle or reboot acceptance.
 
 The macOS agent sandbox can also block the setuid `/usr/bin/login` path, causing
 a default terminal to exit with status 127. `REXURRECT_SKIP_LOGIN_SHELL=1`
-explicitly skips `TestDefaultTerminalRoundTrip`, `TestAgentResumeRoundTrip`, the older isolated/restore/auto
-reconstruction tests (which now restore default terminals), and the
-compiled-binary test's default-terminal fixture. All other tests still run.
+explicitly skips tests that start login shells. These include default terminal,
+agent, foreground, scrollback and mixed-pane rebuilds, the released-reader
+restore and the compiled-binary test's default-terminal fixture. The mixed-pane
+save and native restart test runs with an explicit fish shell.
 The default-terminal test otherwise fails on a terminal exit; it does not
 replace the default terminal with an explicit shell. A sandbox suite can use
 `env REXURRECT_SKIP_LOGIN_SHELL=1 REXURRECT_SKIP_LAUNCHD=1 just check`.
@@ -1407,10 +1427,14 @@ Floating and other non-tiled layers retain their source session/window/layer IDs
 kind, block IDs, and reason in the capture report; they are not reconstructed.
 Detached blocks retain their source session and block IDs, flavor, and reason in
 individual unsupported entries; they are absent from the snapshot and restore
-ID map. A mismatch between the registered block inventory and the session view
-fails capture.
-A non-shell tiled block or no usable absolute cwd fails capture; focus or zoom
-outside the supported tiled tree is substituted and reported. Save checks structural stability around
+ID map. A block with an unfamiliar placement outside the view is reported as
+detached. If quoting the placement would exceed the report's 4,096-byte
+reason limit, the reason gives the omitted byte count instead. A missing placement, duplicate
+block, missing layout leaf or persistent disagreement between the registered
+inventory and the view still fails capture.
+If a shell has no usable absolute cwd and home is unavailable, capture fails.
+Focus or zoom outside the supported tiled tree is substituted and reported.
+Save checks structural stability around
 Capture; the underlying S0 Capture remains non-atomic. Remote hosts, alternate
 block flavors, shell selection,
 environment, pane ownership, client/app selection, layer bounds/stacking, and

@@ -156,28 +156,29 @@ func attachReceipts(store *state.Store, e *state.Envelope) ([]receipt.Receipt, e
 	if err != nil {
 		return nil, err
 	}
-	live := make(map[receipt.Key]bool)
 	blocks := make(map[receipt.Key]*snapshot.Block)
 	for _, session := range e.Snapshot.Sessions {
 		for _, b := range session.Blocks() {
 			key := receipt.Key{SessionID: string(session.ID), BlockID: string(b.ID)}
-			live[key], blocks[key] = true, b
+			blocks[key] = b
 		}
 	}
 	for _, unsupported := range e.Report.Unsupported {
 		for _, block := range unsupported.BlockIDs {
-			live[receipt.Key{SessionID: string(unsupported.SessionID), BlockID: string(block)}] = true
+			key := receipt.Key{SessionID: string(unsupported.SessionID), BlockID: string(block)}
+			blocks[key] = nil
 		}
 	}
 	kept := make([]receipt.Receipt, 0, len(entries))
 	for _, r := range entries {
-		if !live[r.Key] {
+		block, live := blocks[r.Key]
+		if !live {
 			e.Report.PrunedReceipts = append(e.Report.PrunedReceipts, snapshot.SourceID(r.BlockID))
 			continue
 		}
 		kept = append(kept, r)
-		if b := blocks[r.Key]; b != nil {
-			b.AgentResume = &r
+		if block != nil {
+			block.AgentResume = &r
 		}
 	}
 	slices.Sort(e.Report.PrunedReceipts)

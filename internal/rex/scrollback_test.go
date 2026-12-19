@@ -506,6 +506,7 @@ esac
 // session completed by an earlier invocation is neither re-authenticated nor
 // reported again.
 func TestScrollbackReplayResumedRestorePrivateServer(t *testing.T) {
+	requireLoginShell(t)
 	fake := keychaintest.New(t, ScrollbackKeychainService)
 	s := newIsolatedServer(t)
 	c := s.client
@@ -535,8 +536,6 @@ func TestScrollbackReplayResumedRestorePrivateServer(t *testing.T) {
 		blocks[session.ID] = b[0].ID
 	}
 	sessionA, sessionB := live["a"], live["b"]
-	// Without the key every replay is a skip, so the restored shells are
-	// plain /bin/sh and no login shell is involved.
 	fake.Remove(t, keyID)
 	s.stop(t)
 	s.start(t)

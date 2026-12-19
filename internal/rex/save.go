@@ -83,6 +83,24 @@ type captureBoundary struct {
 	revisions []uint64
 }
 
+type tiledSubstitutions map[snapshot.SourceID]string
+
+func substitutionsIn(report *snapshot.Report) tiledSubstitutions {
+	replaced := make(tiledSubstitutions)
+	for _, entry := range report.Unsupported {
+		if entry.Kind == "tiled" {
+			replaced[entry.BlockIDs[0]] = entry.Flavor
+		}
+	}
+	return replaced
+}
+
+func (replaced tiledSubstitutions) shells(blocks []*snapshot.Block) []*snapshot.Block {
+	return slices.DeleteFunc(blocks, func(block *snapshot.Block) bool {
+		return replaced[block.ID] != ""
+	})
+}
+
 func (c Client) boundary(ctx context.Context) (captureBoundary, error) {
 	var b captureBoundary
 	var err error

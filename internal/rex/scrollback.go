@@ -89,7 +89,9 @@ type scrollbackSealer struct {
 // read, or sidecar problem is a per-block skip. An empty server provisions
 // nothing: the key and its state record exist only once a block needs them.
 func (c Client) captureScrollback(ctx context.Context, store *state.Store, e *state.Envelope) error {
-	if len(e.Snapshot.Blocks()) == 0 {
+	replaced := substitutionsIn(e.Report)
+	blocks := replaced.shells(e.Snapshot.Blocks())
+	if len(blocks) == 0 {
 		return nil
 	}
 	sealer := &scrollbackSealer{store: store, hostID: e.HostID, budget: maxScrollbackPerGeneration}
@@ -99,12 +101,13 @@ func (c Client) captureScrollback(ctx context.Context, store *state.Store, e *st
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		e.Report.ScrollbackSkipped = append(e.Report.ScrollbackSkipped, skipBlocks(e.Snapshot.Blocks(), skipReason(keyErr))...)
+		skips := skipBlocks(blocks, skipReason(keyErr))
+		e.Report.ScrollbackSkipped = append(e.Report.ScrollbackSkipped, skips...)
 		return nil
 	}
 	for si := range e.Snapshot.Sessions {
 		session := &e.Snapshot.Sessions[si]
-		for _, b := range session.Blocks() {
+		for _, b := range replaced.shells(session.Blocks()) {
 			ref, reason, err := c.captureBlock(ctx, sealer, session.ID, b.ID)
 			if err != nil {
 				return err

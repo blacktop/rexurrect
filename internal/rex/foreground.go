@@ -12,7 +12,7 @@ import (
 // every block and returns prune=false, so the caller leaves it alone; nothing
 // here fails the save.
 func attachForeground(store *state.Store, e *state.Envelope) (live map[snapshot.SourceID]bool, prune bool) {
-	blocks := e.Snapshot.Blocks()
+	blocks := substitutionsIn(e.Report).shells(e.Snapshot.Blocks())
 	live = make(map[snapshot.SourceID]bool, len(blocks))
 	ids := make([]snapshot.SourceID, 0, len(blocks))
 	for _, b := range blocks {

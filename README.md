@@ -12,6 +12,10 @@ ordinary shells. With the optional shell hook, the command a pane was running
 is typed back at its prompt (never run); with `--scrollback`, its earlier
 output is replayed above the prompt.
 
+If a tiled pane contains a file browser or another non-shell block, rexurrect
+saves its place in the split. A rebuild from that snapshot opens a plain shell
+in your home directory there. When Rex restores the session itself, its layout wins.
+
 ## Install
 
 With Rex running on macOS:
