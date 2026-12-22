@@ -16,7 +16,7 @@ func waitDefaultTerminal(t *testing.T, c Client, session, block snapshot.LiveID,
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), DefaultAutoWait)
 	defer cancel()
-	var process struct {
+	type paneProcesses struct {
 		Child struct {
 			Path string `json:"path"`
 			CWD  string `json:"cwd"`
@@ -27,8 +27,12 @@ func waitDefaultTerminal(t *testing.T, c Client, session, block snapshot.LiveID,
 		} `json:"foreground"`
 		LastExit json.RawMessage `json:"last_exit"`
 	}
+	var process paneProcesses
 	var last error
 	for ctx.Err() == nil {
+		// Rex omits login's cwd, and decoding keeps the value of an omitted
+		// field: the cwd of the replay command login replaced.
+		process = paneProcesses{}
 		last = c.Call(ctx, "com.superlogical.terminal.process", map[string]any{"session_id": session, "block_id": block, "args": map[string]any{}}, &process)
 		if last == nil && process.Child.Path == "/usr/bin/login" && process.Child.CWD == "" && process.Foreground.Path != "" {
 			if resolved, err := snapshot.CanonicalCWD(process.Foreground.CWD); err == nil && resolved == cwd {
