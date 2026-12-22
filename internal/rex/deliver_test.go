@@ -2,6 +2,7 @@ package rex
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -278,10 +279,11 @@ func TestDeliverNativeSettlesInterruptedAttempts(t *testing.T) {
 	}
 }
 
-// A pane whose shell is still sourcing its config has no announcement yet.
-// When hooks are in use at all, the delivery waits a bounded time for it
-// and then proceeds with the announced hook; when no hook exists anywhere,
-// the pane is skipped at once rather than making every user wait.
+// A pane whose shell is still starting has no announcement yet, or only the
+// one its predecessor left. When hooks are in use at all, the delivery waits
+// for the new shell's announcement and the rest of its config; when no hook
+// exists anywhere, the pane is skipped at once rather than making every user
+// wait.
 func TestDeliverNativeWaitsForLateAnnouncement(t *testing.T) {
 	responses := t.TempDir()
 	c := deliveryClient(t, responses)
@@ -301,29 +303,75 @@ func TestDeliverNativeWaitsForLateAnnouncement(t *testing.T) {
 		t.Fatalf("a pane without hooks anywhere waited %s", waited)
 	}
 
-	// Another pane's mailbox shows hooks are in use; this pane announces
-	// itself 500 ms after the delivery started looking. The announced fish
-	// is this test process, which ignores the wake, so the attempt settles
-	// as unclaimed: the announcement was waited for and used.
-	late := openState(t)
-	other := filepath.Join(late.Dir(), "deliver", strings.TrimPrefix(string(deliveryBlock(2)), "block:"))
-	mine := filepath.Join(late.Dir(), "deliver", strings.TrimPrefix(string(block.ID), "block:"))
-	if err := os.MkdirAll(other, 0700); err != nil {
-		t.Fatal(err)
+	// Another pane's mailbox shows hooks are in use. The announced fish is
+	// this test process, which ignores the wake, so an attempt settles as
+	// unclaimed: the announcement was waited for and used.
+	for _, tc := range []struct{ name, left string }{
+		{"no announcement yet", ""},
+		{"announcement of the shell killed with the server", "1 fish 1.1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			late := openState(t)
+			announce(t, late, deliveryBlock(2), "", 0)
+			if tc.left != "" {
+				announce(t, late, block.ID, tc.left, time.Hour)
+			}
+			started := time.Now()
+			go func() {
+				time.Sleep(500 * time.Millisecond)
+				announce(t, late, block.ID, fmt.Sprintf("%d fish %d.1\n", me, me), 0)
+			}()
+			deliveries, _, err := c.deliverNative(t.Context(), late, e, latest, target)
+			if err != nil || len(deliveries) != 1 || deliveries[0].Outcome != state.DeliverySkipped || !strings.Contains(deliveries[0].Reason, "did not claim") || deliveries[0].Attempt == "" {
+				t.Fatalf("with a late announcement: %+v %v", deliveries, err)
+			}
+			if waited := time.Since(started); waited < deliveryHookSettle {
+				t.Fatalf("delivered %s after the shell started, before its config could finish", waited)
+			}
+		})
 	}
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		if err := os.MkdirAll(mine, 0700); err != nil {
-			t.Error(err)
-			return
+}
+
+// announce writes what a hook in block's pane announced age ago; an empty
+// announcement leaves only the mailbox.
+func announce(t *testing.T, store *state.Store, block snapshot.SourceID, ready string, age time.Duration) {
+	t.Helper()
+	box := filepath.Join(store.Dir(), "deliver", strings.TrimPrefix(string(block), "block:"))
+	if err := os.MkdirAll(box, 0700); err != nil {
+		t.Error(err)
+	}
+	if ready == "" {
+		return
+	}
+	path, at := filepath.Join(box, "ready"), time.Now().Add(-age)
+	if err := errors.Join(os.WriteFile(path, []byte(ready), 0600), os.Chtimes(path, at, at)); err != nil {
+		t.Error(err)
+	}
+}
+
+// A shell that is already running a program, such as one Rex resumed itself,
+// has started: its pane is skipped as busy without holding up the others. A
+// pane that had its delivery is not waited for in later cycles, whatever
+// became of its shell.
+func TestDeliverNativeWaitsOnlyForStartingShells(t *testing.T) {
+	responses := t.TempDir()
+	c := deliveryClient(t, responses)
+	block := snapshot.Block{ID: deliveryBlock(1), CWD: "/", Foreground: "make test"}
+	writeProcess(t, responses, block.ID, deliveryProcess{Foreground: &paneProcess{Name: "node", PID: 30}, Child: &paneProcess{Name: "login", PID: 10}, Ancestors: []paneProcess{{Name: "fish", PID: 20}, {Name: "login", PID: 10}}})
+	e, latest := deliveryEnvelope(t, 5, []snapshot.Block{block})
+	store := openState(t)
+	announce(t, store, block.ID, "20 fish 20.1\n", time.Hour)
+	for _, pass := range []string{"busy pane", "delivered pane without its shell"} {
+		started := time.Now()
+		deliveries, _, err := c.deliverNative(t.Context(), store, e, latest, serverIdentity{HostID: "host", InstanceID: "instance"})
+		if err != nil || len(deliveries) != 1 || deliveries[0].Reason != "busy: node is running" {
+			t.Fatalf("%s: %+v %v", pass, deliveries, err)
 		}
-		if err := os.WriteFile(filepath.Join(mine, "ready"), []byte(fmt.Sprintf("%d fish %d.1\n", me, me)), 0600); err != nil {
-			t.Error(err)
+		if waited := time.Since(started); waited > deliveryHookWait/2 {
+			t.Fatalf("%s held up delivery for %s", pass, waited)
 		}
-	}()
-	deliveries, _, err = c.deliverNative(t.Context(), late, e, latest, target)
-	if err != nil || len(deliveries) != 1 || deliveries[0].Outcome != state.DeliverySkipped || !strings.Contains(deliveries[0].Reason, "did not claim") || deliveries[0].Attempt == "" {
-		t.Fatalf("with a late announcement: %+v %v", deliveries, err)
+		announce(t, store, block.ID, "21 fish 21.1\n", time.Hour)
 	}
 }
 

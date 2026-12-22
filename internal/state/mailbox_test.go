@@ -1,6 +1,7 @@
 package state
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,11 +58,15 @@ func TestDeliveryMailbox(t *testing.T) {
 			t.Errorf("announcement %q was accepted", bad)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(box, "ready"), []byte("4242 fish 4242.17\n"), 0600); err != nil {
+	announced := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if err := errors.Join(
+		os.WriteFile(filepath.Join(box, "ready"), []byte("4242 fish 4242.17\n"), 0600),
+		os.Chtimes(filepath.Join(box, "ready"), announced, announced),
+	); err != nil {
 		t.Fatal(err)
 	}
 	hook, ok, err := s.DeliveryHook(block)
-	if err != nil || !ok || hook != (DeliveryHook{PID: 4242, Shell: "fish", ID: "4242.17"}) {
+	if err != nil || !ok || hook.PID != 4242 || hook.Shell != "fish" || hook.ID != "4242.17" || !hook.Announced.Equal(announced) {
 		t.Fatalf("announcement: %+v ok=%v %v", hook, ok, err)
 	}
 	for _, bad := range []struct{ attempt, hook, mode, command string }{{"short", hook.ID, DeliveryModeRun, "x"}, {attemptA, "bad id", DeliveryModeRun, "x"}, {attemptA, hook.ID, "paste", "x"}, {attemptA, hook.ID, DeliveryModeRun, ""}, {attemptA, hook.ID, DeliveryModeRun, "a\nb"}, {attemptA, hook.ID, DeliveryModeType, strings.Repeat("x", maxDeliveryInput+1)}} {

@@ -294,25 +294,24 @@ func (c Client) decideNative(ctx context.Context, e state.Envelope, latest map[s
 	if err != nil {
 		return nil, err
 	}
-	var kept []nativeKeep
-	replaced := substitutionsIn(e.Report)
-	for _, session := range pending {
-		if !slices.Contains(live, snapshot.LiveID(session.ID)) {
-			continue
-		}
-		ids, observed, err := c.awaitNative(ctx, session, replaced)
-		if err != nil {
-			return nil, err
-		}
+	restored := slices.DeleteFunc(pending, func(session snapshot.Session) bool {
+		return !slices.Contains(live, snapshot.LiveID(session.ID))
+	})
+	if len(restored) == 0 {
+		return nil, nil
+	}
+	settled, err := c.awaitNative(ctx, restored, substitutionsIn(e.Report))
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]nativeKeep, 0, len(settled))
+	for _, w := range settled {
 		if policy == matchGeneration {
-			if err := snapshot.Compare(snapshot.Single(session), observed, ids); err != nil {
-				return nil, nativeMismatch(e, session.ID, err, "save to keep the live layout, or destroy the session to restore the saved one")
+			if err := snapshot.Compare(snapshot.Single(w.session), w.observed, w.ids); err != nil {
+				return nil, nativeMismatch(e, w.session.ID, err, "save to keep the live layout, or destroy the session to restore the saved one")
 			}
 		}
-		kept = append(kept, nativeKeep{session: session.ID, ids: ids})
-	}
-	if len(kept) == 0 {
-		return nil, nil
+		kept = append(kept, nativeKeep{session: w.session.ID, ids: w.ids})
 	}
 	if err := c.checkInstance(ctx, target); err != nil {
 		return nil, err
@@ -350,69 +349,106 @@ const (
 	nativeSettle    = 2 * time.Second
 )
 
-// awaitNative waits until Rex has finished bringing session back. Rex creates
+// nativeWait follows one session Rex is bringing back: what was saved, what
+// its captures showed so far and, once it has settled, the saved IDs that are
+// live and the capture they came from, so the map and any comparison agree.
+type nativeWait struct {
+	session      snapshot.Session
+	inventory    map[snapshot.SourceID]string
+	expectsShell bool
+
+	previous map[snapshot.SourceID]string
+	changed  time.Time
+	progress string
+
+	ids      snapshot.IDMap
+	observed snapshot.Snapshot
+}
+
+// awaitNative waits until Rex has finished bringing sessions back. Rex creates
 // restored blocks in the background after the server answers, and a session
 // recorded before that would be saved without them and lose their receipts.
 // Rex's snapshot is newer than the saved generation and may hold more or
-// fewer resources, so the saved inventory cannot say when Rex is done: the
+// fewer resources, so the saved inventory cannot say when Rex is done: a
 // session is ready once every pane reports its working directory and nothing
-// in the session has changed for nativeSettle. It returns the saved IDs that
-// are live and the capture they came from, so the map and any comparison
-// agree.
+// in the session has changed for nativeSettle. One loop polls every session
+// in turn, so they settle together. It gives up when nativeReadyWait passes
+// without another session becoming ready.
 func (c Client) awaitNative(
-	ctx context.Context, session snapshot.Session, saved tiledSubstitutions,
-) (snapshot.IDMap, snapshot.Snapshot, error) {
-	inventory, err := snapshot.Single(session).Inventory()
-	if err != nil {
-		return nil, snapshot.Snapshot{}, err
+	ctx context.Context, sessions []snapshot.Session, saved tiledSubstitutions,
+) ([]*nativeWait, error) {
+	all := make([]*nativeWait, 0, len(sessions))
+	for _, session := range sessions {
+		inventory, err := snapshot.Single(session).Inventory()
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, &nativeWait{
+			session: session, inventory: inventory, changed: time.Now(),
+			expectsShell: len(saved.shells(session.Blocks())) != 0,
+		})
 	}
+	waiting := all
 	deadline := time.Now().Add(nativeReadyWait)
-	expectsShell := len(saved.shells(session.Blocks())) != 0
-	var previous map[snapshot.SourceID]string
-	settled := time.Now()
 	for {
-		observed, report, err := c.Capture(ctx, []snapshot.LiveID{snapshot.LiveID(session.ID)})
-		var progress string
-		if errors.Is(err, errViewRaced) {
-			// Rex is still adding restored panes; the pair is not settled yet.
-			previous, settled = nil, time.Now()
-			progress = err.Error()
-		} else {
+		var pending []*nativeWait
+		for _, w := range waiting {
+			settled, err := c.pollNative(ctx, w, saved)
 			if err != nil {
-				return nil, snapshot.Snapshot{}, err
+				return nil, err
 			}
-			live, err := observed.Inventory()
-			if err != nil {
-				return nil, snapshot.Snapshot{}, err
+			if settled {
+				deadline = time.Now().Add(nativeReadyWait)
+			} else {
+				pending = append(pending, w)
 			}
-			if !maps.Equal(live, previous) {
-				previous, settled = live, time.Now()
-			}
-			ids := make(snapshot.IDMap, len(inventory))
-			current := substitutionsIn(&report)
-			for id, kind := range inventory {
-				if live[id] == kind && current[id] == saved[id] {
-					ids[id] = snapshot.LiveID(id)
-				}
-			}
-			// Rex can omit every non-shell pane. Only a saved shell gives us
-			// reason to wait for an empty session to populate.
-			populated := len(observed.Sessions) == 1 &&
-				(!expectsShell || len(observed.Sessions[0].Blocks()) != 0)
-			running := populated && len(report.CWDSubstitutions) == 0
-			if running && time.Since(settled) >= nativeSettle {
-				return ids, observed, nil
-			}
-			progress = nativeProgress(running, len(ids), len(inventory))
+		}
+		if len(pending) == 0 {
+			return all, nil
 		}
 		if ctx.Err() != nil {
-			return nil, snapshot.Snapshot{}, fmt.Errorf("waiting for the Rex server to restore session %s (%s): %w", session.ID, progress, ctx.Err())
+			return nil, fmt.Errorf("waiting for the Rex server to restore session %s (%s): %w", pending[0].session.ID, pending[0].progress, ctx.Err())
 		}
 		if time.Now().After(deadline) {
-			return nil, snapshot.Snapshot{}, fmt.Errorf("the Rex server is still restoring session %s (%s); retry later", session.ID, progress)
+			return nil, fmt.Errorf("the Rex server is still restoring session %s (%s); retry later", pending[0].session.ID, pending[0].progress)
 		}
+		waiting = pending
 		pause(ctx, nativeReadyPoll)
 	}
+}
+
+// pollNative captures the session of w once and reports whether it has settled.
+func (c Client) pollNative(ctx context.Context, w *nativeWait, saved tiledSubstitutions) (bool, error) {
+	observed, report, err := c.Capture(ctx, []snapshot.LiveID{snapshot.LiveID(w.session.ID)})
+	if errors.Is(err, errViewRaced) {
+		// Rex is still adding restored panes; the pair is not settled yet.
+		w.previous, w.changed, w.progress = nil, time.Now(), err.Error()
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	live, err := observed.Inventory()
+	if err != nil {
+		return false, err
+	}
+	if !maps.Equal(live, w.previous) {
+		w.previous, w.changed = live, time.Now()
+	}
+	w.ids, w.observed = make(snapshot.IDMap, len(w.inventory)), observed
+	current := substitutionsIn(&report)
+	for id, kind := range w.inventory {
+		if live[id] == kind && current[id] == saved[id] {
+			w.ids[id] = snapshot.LiveID(id)
+		}
+	}
+	// Rex can omit every non-shell pane. Only a saved shell gives us
+	// reason to wait for an empty session to populate.
+	populated := len(observed.Sessions) == 1 &&
+		(!w.expectsShell || len(observed.Sessions[0].Blocks()) != 0)
+	running := populated && len(report.CWDSubstitutions) == 0
+	w.progress = nativeProgress(running, len(w.ids), len(w.inventory))
+	return running && time.Since(w.changed) >= nativeSettle, nil
 }
 
 func nativeProgress(running bool, present, saved int) string {

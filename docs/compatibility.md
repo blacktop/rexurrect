@@ -504,9 +504,10 @@ quiet). Rex's own snapshot is newer than the saved generation, so panes added
 after the save come back and panes closed after it stay closed, which is why
 the saved inventory alone cannot say when Rex is done; the automatic cycle
 accepts that live state and the next save records it. The server instance is checked
-again right before the record is written. The wait is bounded at 30 seconds per
-session, after which the restore fails with "the Rex server is still restoring
-session", which a later cycle retries. Nothing is created, configured,
+again right before the record is written. All live sessions are polled in one
+loop, so they settle together. When 30 seconds pass without another session
+settling, the restore fails with "the Rex server is still restoring session",
+which a later cycle retries. Nothing is created, configured,
 replayed, or typed for a native session, and its receipts stay bound to the
 unchanged block IDs. Every other saved session is created as before, so a
 session destroyed after the last save, which Rex's snapshot no longer holds,
@@ -618,11 +619,28 @@ installs again and announces itself afresh. It owns a mailbox
 `<state>/deliver/<block uuid>/` (mode 0700). Once its handler is installed
 it publishes `ready` ("<pid> <shell> <hook id>", the id new for every
 installation); a zsh hook also creates and keeps open `fifo`; on exit it
-removes the mailbox. rexurrect never types into the pane. For a block that
-passed the gate it reads the hook's announcement, waiting up to three
-seconds for one when any pane has a mailbox at all (the shell may still be
-sourcing its config) and not at all when no hook is installed anywhere,
-requires the announced hook to match the pane's shell and pid, records `intent` with a fresh attempt id, checks the server
+removes the mailbox. rexurrect never types into the pane.
+
+Each pane gets one delivery per server instance, so before the first one
+rexurrect waits for the shells of all panes still to be delivered. A shell
+counts as started when the pid it announced is a process of its pane now (a
+shell killed with the server leaves its announcement behind) and the
+announcement is three seconds old, because the hook announces itself while
+the shell may still be sourcing its config. A shell already running a program
+counts too. The wait ends once 10 seconds pass without another shell starting,
+and is skipped when no pane has a mailbox at all. A pane that is still not
+ready is skipped with its reason. In a live restart of 59 fish panes every
+hook had announced itself 2.3 seconds after the server started, and with 24
+fish starting at once the first prompt came at most 0.44 seconds after the
+announcement. A config that runs for several seconds after the hook's line
+outlasts this wait, and then a pane is skipped because the hook did not claim
+its request in time, or is recorded as `resumed` although the command never
+ran. With an eight second delay there, a restart of 3 sessions with 6
+receipts skipped 2 and lost 1.
+
+For a block that passed the gate rexurrect reads the hook's announcement,
+requires the announced hook to match the pane's shell and pid, records
+`intent` with a fresh attempt id, checks the server
 instance, the pane and the announcement again, publishes `request`
 ("<attempt> <hook id> <mode>\n<command>\n", mode `run` for a receipt in
 fish, else `type`), and wakes the hook: SIGURG to that fish pid, a signal
@@ -695,7 +713,8 @@ rebuilds it, that the same-instance cycle closes a seeded intent as
 uncertain, and that a settled cycle reports nothing; `TestDeliverNativeGate`
 and `TestDeliverNativeAcrossGenerations` cover every skip reason, the
 process-chain rules, the cross-generation guard and intent reconciliation
-against a fake `rex`.
+against a fake `rex`; `TestDeliverNativeWaitsForLateAnnouncement` and
+`TestDeliverNativeWaitsOnlyForStartingShells` cover the wait for starting shells.
 
 ## Automatic cycle (S2a)
 

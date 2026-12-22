@@ -37,9 +37,9 @@ esac
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*nativeSettle)
 		defer cancel()
-		ids, _, err := c.awaitNative(ctx, session, nil)
+		settled, err := c.awaitNative(ctx, []snapshot.Session{session}, nil)
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("an unpopulated session settled: ids %v, err %v", ids, err)
+			t.Fatalf("an unpopulated session settled: %+v, err %v", settled, err)
 		}
 	})
 	for _, tc := range []struct {
@@ -55,11 +55,53 @@ esac
 			ctx, cancel := context.WithTimeout(t.Context(), 3*nativeSettle)
 			defer cancel()
 			started := time.Now()
-			ids, _, err := c.awaitNative(ctx, tc.session, tc.replaced)
-			if err != nil || !maps.Equal(ids, snapshot.IDMap{"session:a": "session:a"}) || time.Since(started) < nativeSettle {
-				t.Fatalf("did not settle: ids %v, err %v after %s", ids, err, time.Since(started))
+			settled, err := c.awaitNative(ctx, []snapshot.Session{tc.session}, tc.replaced)
+			if err != nil || len(settled) != 1 || !maps.Equal(settled[0].ids, snapshot.IDMap{"session:a": "session:a"}) || time.Since(started) < nativeSettle {
+				t.Fatalf("did not settle: %+v, err %v after %s", settled, err, time.Since(started))
 			}
 		})
+	}
+}
+
+// Every session has to stay unchanged for nativeSettle, but they do so at the
+// same time: a restart with many sessions waits about as long as one with a
+// single session. A session Rex is still populating holds back only itself.
+func TestAwaitNativeSettlesSessionsTogether(t *testing.T) {
+	c := scriptClient(t, `
+id=$(printf '%s' "$9" | sed -n 's/.*"session_id":"\([^"]*\)".*/\1/p')
+case "$6:$8" in
+  api:session.view) printf '{"session_id":"%s","windows":[]}\n' "$id" ;;
+  api:session.list_blocks)
+    if [ "$id" = session:late ] && [ "$(wc -l < "$ROOT/late")" -lt 4 ]; then
+      echo x >> "$ROOT/late"
+      printf '{"blocks":[{"block_id":"new","flavor":"f","placement":"placed","window_id":"w"}]}\n'
+    else printf '{"blocks":[]}\n'; fi ;;
+  *) exit 1 ;;
+esac
+`)
+	root := t.TempDir()
+	c.Env = append(c.Env, "ROOT="+root)
+	if err := os.WriteFile(filepath.Join(root, "late"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved := []snapshot.Session{{ID: "session:a"}, {ID: "session:late"}, {ID: "session:b"}, {ID: "session:c"}, {ID: "session:d"}}
+	started := time.Now()
+	settled, err := c.awaitNative(t.Context(), saved, nil)
+	took := time.Since(started)
+	if err != nil || len(settled) != len(saved) {
+		t.Fatalf("awaitNative: %+v %v", settled, err)
+	}
+	for i, w := range settled {
+		id := saved[i].ID
+		if w.session.ID != id || !maps.Equal(w.ids, snapshot.IDMap{id: snapshot.LiveID(id)}) {
+			t.Errorf("session %d settled as %s with %v, want %s", i, w.session.ID, w.ids, id)
+		}
+	}
+	if took < nativeSettle || took > 3*nativeSettle {
+		t.Fatalf("%d sessions settled after %s, want them to share one %s wait", len(saved), took, nativeSettle)
+	}
+	if first, late := settled[0].changed, settled[1].changed; !late.After(first) {
+		t.Fatalf("the late session's wait started at %s, not after %s", late, first)
 	}
 }
 

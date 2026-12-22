@@ -52,11 +52,13 @@ var (
 )
 
 // DeliveryHook is what a shell hook announced about itself: the shell's
-// pid, its name, and an id that changes with every hook installation.
+// pid, its name, an id that changes with every hook installation, and when
+// it did.
 type DeliveryHook struct {
-	PID   int
-	Shell string
-	ID    string
+	PID       int
+	Shell     string
+	ID        string
+	Announced time.Time
 }
 
 // DeliveryAck is the hook's answer to one attempt.
@@ -109,7 +111,12 @@ func (s *Store) DeliveryHook(block snapshot.SourceID) (DeliveryHook, bool, error
 	if err != nil || !ok {
 		return DeliveryHook{}, false, err
 	}
-	data, err := readBounded(filepath.Join(dir, mailboxReady), mailboxReady, maxMailboxFile)
+	path := filepath.Join(dir, mailboxReady)
+	data, err := readBounded(path, mailboxReady, maxMailboxFile)
+	var info os.FileInfo
+	if err == nil {
+		info, err = os.Stat(path)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return DeliveryHook{}, false, nil
 	}
@@ -124,7 +131,7 @@ func (s *Store) DeliveryHook(block snapshot.SourceID) (DeliveryHook, bool, error
 	if err != nil || pid <= 0 || !bounded(fields[1], 64) || !hookIDPattern.MatchString(fields[2]) {
 		return DeliveryHook{}, false, errors.New("malformed delivery hook announcement")
 	}
-	return DeliveryHook{PID: pid, Shell: fields[1], ID: fields[2]}, true, nil
+	return DeliveryHook{PID: pid, Shell: fields[1], ID: fields[2], Announced: info.ModTime()}, true, nil
 }
 
 // WriteDeliveryRequest publishes the request of attempt for the hook that

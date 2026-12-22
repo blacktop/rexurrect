@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -24,8 +25,15 @@ var knownShells = map[string]bool{"fish": true, "zsh": true, "bash": true, "sh":
 const (
 	deliveryAckWait  = 2 * time.Second
 	deliveryAckPoll  = 50 * time.Millisecond
-	deliveryHookWait = 3 * time.Second
 	deliveryHookPoll = 100 * time.Millisecond
+	// deliveryHookWait is how long the shells of a restored server may go
+	// without another one becoming ready. In a live restart of 59 fish panes
+	// every hook had announced itself 2.3s after the server started.
+	deliveryHookWait = 10 * time.Second
+	// deliveryHookSettle covers the rest of the shell's config after the hook
+	// announced itself. With 24 fish starting at once the first prompt came
+	// at most 0.44s after the announcement.
+	deliveryHookSettle = 3 * time.Second
 	// deliveryEarlyExit bounds how long a resumed command may run before a
 	// nonzero exit counts as the resume failing rather than the agent ending.
 	// It stands in for "the agent never started", so quitting a resumed
@@ -53,10 +61,12 @@ func (c Client) deliverNative(ctx context.Context, store *state.Store, e state.E
 		return nil, false, err
 	}
 	run := deliveryRun{store: store, e: e, log: &log, target: target}
-	if run.hooksInUse, err = store.DeliveryHooksInUse(); err != nil {
+	hooksInUse, err := store.DeliveryHooksInUse()
+	if err != nil {
 		return nil, false, err
 	}
 	recorded := log.Latest()
+	var panes, undelivered []paneDelivery
 	for _, session := range e.Snapshot.Sessions {
 		r := latest[session.ID]
 		if r.Outcome != "native" {
@@ -67,12 +77,24 @@ func (c Client) deliverNative(ctx context.Context, store *state.Store, e state.E
 			if !ok || r.IDMap[b.ID] == "" {
 				continue
 			}
-			recordedNow, err := c.nextDelivery(ctx, run, d, recorded[b.ID], r.IDMap[session.ID], r.IDMap[b.ID])
-			if err != nil {
-				return nil, false, err
+			pane := paneDelivery{d: d, session: r.IDMap[session.ID], block: r.IDMap[b.ID]}
+			panes = append(panes, pane)
+			if recorded[b.ID].Outcome == "" {
+				undelivered = append(undelivered, pane)
 			}
-			changed = changed || recordedNow
 		}
+	}
+	if hooksInUse {
+		if err := c.awaitShells(ctx, store, undelivered); err != nil {
+			return nil, false, err
+		}
+	}
+	for _, p := range panes {
+		recordedNow, err := c.nextDelivery(ctx, run, p.d, recorded[p.d.BlockID], p.session, p.block)
+		if err != nil {
+			return nil, false, err
+		}
+		changed = changed || recordedNow
 	}
 	return log.Outcomes(), changed, nil
 }
@@ -108,23 +130,45 @@ type deliveryRun struct {
 	e      state.Envelope
 	log    *state.DeliveryLog
 	target serverIdentity
-	// hooksInUse says some pane's hook has a mailbox, so a pane without an
-	// announcement yet is worth a bounded wait: its shell may still be
-	// sourcing its config.
-	hooksInUse bool
 }
 
-// awaitHook reads the pane's announcement, waiting a bounded time for a
-// shell that is still starting when hooks are in use at all.
-func (run deliveryRun) awaitHook(ctx context.Context, block snapshot.SourceID) (state.DeliveryHook, bool, error) {
+// paneDelivery is one block's delivery and the live pane it goes to.
+type paneDelivery struct {
+	d              state.Delivery
+	session, block snapshot.LiveID
+}
+
+// awaitShells waits for the shells in panes to finish starting, because each
+// pane gets only one delivery per server instance. Panes still not ready when
+// it gives up are left to their delivery, which records why it skipped them.
+func (c Client) awaitShells(ctx context.Context, store *state.Store, panes []paneDelivery) error {
 	deadline := time.Now().Add(deliveryHookWait)
 	for {
-		hook, ok, err := run.store.DeliveryHook(block)
-		if err != nil || ok || !run.hooksInUse || ctx.Err() != nil || time.Now().After(deadline) {
-			return hook, ok, err
+		waiting := slices.DeleteFunc(slices.Clone(panes), func(p paneDelivery) bool {
+			return c.shellStarted(ctx, store, p)
+		})
+		if len(waiting) < len(panes) {
+			deadline = time.Now().Add(deliveryHookWait)
 		}
+		if ctx.Err() != nil || len(waiting) == 0 || time.Now().After(deadline) {
+			return ctx.Err()
+		}
+		panes = waiting
 		pause(ctx, deliveryHookPoll)
 	}
+}
+
+// shellStarted reports whether a process now in the pane announced the hook
+// long enough ago to have finished its config. The announcement of a shell
+// killed with the server stays behind, so its pid must be in the pane. A
+// shell already running a program has started too.
+func (c Client) shellStarted(ctx context.Context, store *state.Store, p paneDelivery) bool {
+	hook, ok, err := store.DeliveryHook(p.d.BlockID)
+	if err != nil || !ok || time.Since(hook.Announced) < deliveryHookSettle {
+		return false
+	}
+	pane, err := c.processes(ctx, p.session, p.block)
+	return err == nil && pane.has(hook.PID)
 }
 
 // skip records that nothing reached the shell of d's block, and why.
@@ -154,7 +198,7 @@ func (c Client) deliverBlock(ctx context.Context, run deliveryRun, d state.Deliv
 	if pane.reason != "" {
 		return run.skip(d, pane.reason)
 	}
-	hook, ok, err := run.awaitHook(ctx, d.BlockID)
+	hook, ok, err := run.store.DeliveryHook(d.BlockID)
 	if err != nil {
 		return run.skip(d, "delivery mailbox unusable: "+bounded(err.Error(), 200))
 	}
@@ -316,6 +360,24 @@ type paneProcess struct {
 	PID  int    `json:"pid"`
 }
 
+// paneProcesses is what Rex reports is running in a pane.
+type paneProcesses struct {
+	Foreground *paneProcess  `json:"foreground"`
+	Child      *paneProcess  `json:"child"`
+	Ancestors  []paneProcess `json:"ancestors"`
+}
+
+func (p paneProcesses) has(pid int) bool {
+	return p.Foreground != nil && p.Foreground.PID == pid || p.Child != nil && p.Child.PID == pid ||
+		slices.ContainsFunc(p.Ancestors, func(a paneProcess) bool { return a.PID == pid })
+}
+
+func (c Client) processes(ctx context.Context, session, block snapshot.LiveID) (p paneProcesses, err error) {
+	args := map[string]any{"session_id": session, "block_id": block, "args": map[string]any{}}
+	err = c.Call(ctx, "com.superlogical.terminal.process", args, &p)
+	return p, err
+}
+
 // paneState is what the gate saw: the shell at the prompt and its pid when
 // the pane can take input, otherwise the reason it cannot.
 type paneState struct {
@@ -332,13 +394,8 @@ type paneState struct {
 // unknown. It reads only; the shell's own hook is what checks the line
 // buffer and takes the input.
 func (c Client) paneGate(ctx context.Context, session, block snapshot.LiveID) paneState {
-	var process struct {
-		Foreground *paneProcess  `json:"foreground"`
-		Child      *paneProcess  `json:"child"`
-		Ancestors  []paneProcess `json:"ancestors"`
-	}
-	args := map[string]any{"session_id": session, "block_id": block, "args": map[string]any{}}
-	if err := c.Call(ctx, "com.superlogical.terminal.process", args, &process); err != nil {
+	process, err := c.processes(ctx, session, block)
+	if err != nil {
 		return paneState{reason: "pane state unknown: " + bounded(err.Error(), 200)}
 	}
 	if process.Foreground == nil || process.Child == nil {
