@@ -227,8 +227,7 @@ func (c Client) captureSession(
 		}
 		reason := "detached block is absent from window layouts"
 		if b.Placement != "detached" {
-			reason = fmt.Sprintf("unknown placement %.*q treated as detached",
-				snapshot.MaxUnsupportedReasonBytes, b.Placement)
+			reason = fmt.Sprintf("unknown placement %q treated as detached", b.Placement)
 			if len(reason) > snapshot.MaxUnsupportedReasonBytes {
 				reason = fmt.Sprintf("unknown placement treated as detached (%d bytes omitted)",
 					len(b.Placement))

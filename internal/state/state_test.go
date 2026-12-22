@@ -67,14 +67,10 @@ func files(t *testing.T, dir string) map[string]string {
 }
 
 func TestTiledSubstitutionValidation(t *testing.T) {
-	e := fixture()
-	block := &snapshot.Block{ID: "block", CWD: "/"}
-	e.Snapshot.Sessions[0].ActiveWindow = "window"
-	e.Snapshot.Sessions[0].Windows = []snapshot.Window{{
-		ID: "window", LayerID: "layer", Focus: block.ID, Layout: snapshot.Node{Block: block},
-	}}
+	e := deliveryFixture()
+	block := e.Snapshot.Blocks()[2]
 	entry := snapshot.Unsupported{
-		SessionID: "session", WindowID: "window", LayerID: "layer",
+		SessionID: deliverySession, WindowID: "window:c", LayerID: "layer:c",
 		Kind: "tiled", BlockIDs: []snapshot.SourceID{block.ID}, Flavor: "plugin", Reason: "shell",
 	}
 	e.Report.Unsupported = []snapshot.Unsupported{entry}

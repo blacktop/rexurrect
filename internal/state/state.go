@@ -111,10 +111,18 @@ func (e Envelope) Validate() error {
 }
 
 func (e Envelope) validateUnsupported(ids map[snapshot.SourceID]string) error {
+	type place struct {
+		session, window, layer snapshot.SourceID
+		block                  *snapshot.Block
+	}
 	windows := make(map[snapshot.SourceID]snapshot.SourceID)
+	tiled := make(map[snapshot.SourceID]place)
 	for _, s := range e.Snapshot.Sessions {
 		for _, w := range s.Windows {
 			windows[w.ID] = s.ID
+			for _, b := range w.Blocks() {
+				tiled[b.ID] = place{s.ID, w.ID, w.LayerID, b}
+			}
 		}
 	}
 	add := func(id snapshot.SourceID, kind string) error {
@@ -124,7 +132,6 @@ func (e Envelope) validateUnsupported(ids map[snapshot.SourceID]string) error {
 		ids[id] = kind
 		return nil
 	}
-	replacements := make(map[snapshot.SourceID]snapshot.Unsupported)
 	for _, u := range e.Report.Unsupported {
 		if ids[u.SessionID] != "session" || !bounded(u.Kind, 256) ||
 			!bounded(u.Reason, snapshot.MaxUnsupportedReasonBytes) ||
@@ -137,10 +144,14 @@ func (e Envelope) validateUnsupported(ids map[snapshot.SourceID]string) error {
 				return errors.New("invalid tiled block substitution")
 			}
 			id := u.BlockIDs[0]
-			if _, found := replacements[id]; found {
-				return fmt.Errorf("duplicate tiled block substitution for %s", id)
+			at, ok := tiled[id]
+			if !ok || at.session != u.SessionID || at.window != u.WindowID || at.layer != u.LayerID {
+				return fmt.Errorf("missing, repeated, or misplaced tiled block substitution %s", id)
 			}
-			replacements[id] = u
+			if b := at.block; b.AgentResume != nil || b.Foreground != "" || b.Scrollback != nil {
+				return fmt.Errorf("tiled block substitution %s carries replay data", id)
+			}
+			delete(tiled, id)
 			continue
 		case "detached":
 			if u.WindowID != "" || u.LayerID != "" || len(u.BlockIDs) != 1 || u.Flavor == "" {
@@ -159,34 +170,6 @@ func (e Envelope) validateUnsupported(ids map[snapshot.SourceID]string) error {
 				return err
 			}
 		}
-	}
-	if len(replacements) != 0 {
-		return e.validateReplacements(replacements)
-	}
-	return nil
-}
-
-func (e Envelope) validateReplacements(pending map[snapshot.SourceID]snapshot.Unsupported) error {
-	for _, session := range e.Snapshot.Sessions {
-		for _, window := range session.Windows {
-			for _, block := range window.Blocks() {
-				entry, ok := pending[block.ID]
-				if !ok {
-					continue
-				}
-				if entry.SessionID != session.ID || entry.WindowID != window.ID ||
-					entry.LayerID != window.LayerID {
-					return fmt.Errorf("wrong location for tiled block substitution %s", block.ID)
-				}
-				if block.AgentResume != nil || block.Foreground != "" || block.Scrollback != nil {
-					return fmt.Errorf("tiled block substitution %s carries replay data", block.ID)
-				}
-				delete(pending, block.ID)
-			}
-		}
-	}
-	for id := range pending {
-		return fmt.Errorf("missing tiled block for substitution %s", id)
 	}
 	return nil
 }

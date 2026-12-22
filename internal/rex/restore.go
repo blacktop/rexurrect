@@ -231,7 +231,6 @@ func (c Client) restoreSaved(ctx context.Context, store *state.Store, e state.En
 // or not an earlier cycle recorded it.
 func (c Client) verifyRecorded(ctx context.Context, e state.Envelope, latest map[snapshot.SourceID]state.JournalRecord, recordedCWD map[snapshot.SourceID]string, policy nativePolicy) error {
 	var live []snapshot.LiveID
-	replaced := substitutionsIn(e.Report)
 	for _, session := range e.Snapshot.Sessions {
 		r := latest[session.ID]
 		if r.Outcome == "native" && policy == acceptLiveState {
@@ -255,7 +254,7 @@ func (c Client) verifyRecorded(ctx context.Context, e state.Envelope, latest map
 		}
 		var native tiledSubstitutions
 		if r.Outcome == "native" {
-			native = replaced
+			native = substitutionsIn(e.Report)
 		}
 		configuring := r.Outcome == "configuring"
 		if err := c.verifyRestored(ctx, session, r.IDMap, configuring, native); err != nil {

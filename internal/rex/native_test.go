@@ -33,23 +33,33 @@ case "$6:$8" in
 esac
 `)
 	session := snapshot.Session{ID: "session:a", Label: "bare", ActiveWindow: "window:a", Windows: []snapshot.Window{{ID: "window:a", LayerID: "layer:a", Focus: "block:a", Layout: snapshot.Node{Block: &snapshot.Block{ID: "block:a", CWD: "/"}}}}}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*nativeSettle)
-	defer cancel()
-	ids, _, err := c.awaitNative(ctx, session, nil)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("an unpopulated session settled: ids %v, err %v", ids, err)
-	}
-	started := time.Now()
-	ids, _, err = c.awaitNative(t.Context(), snapshot.Session{ID: "session:a", Label: "bare"}, nil)
-	if err != nil || !maps.Equal(ids, snapshot.IDMap{"session:a": "session:a"}) || time.Since(started) < nativeSettle {
-		t.Fatalf("an empty saved session did not settle: ids %v, err %v after %s", ids, err, time.Since(started))
-	}
-	timeout, stop := context.WithTimeout(t.Context(), 3*nativeSettle)
-	defer stop()
-	replaced := tiledSubstitutions{"block:a": filesystemFlavor}
-	ids, _, err = c.awaitNative(timeout, session, replaced)
-	if err != nil || !maps.Equal(ids, snapshot.IDMap{"session:a": "session:a"}) {
-		t.Fatalf("Rex omitted the sole non-shell pane: ids %v, err %v", ids, err)
+	t.Run("missing shell keeps waiting", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*nativeSettle)
+		defer cancel()
+		ids, _, err := c.awaitNative(ctx, session, nil)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("an unpopulated session settled: ids %v, err %v", ids, err)
+		}
+	})
+	for _, tc := range []struct {
+		name     string
+		session  snapshot.Session
+		replaced tiledSubstitutions
+	}{
+		{"no saved panes", snapshot.Session{ID: "session:a", Label: "bare"}, nil},
+		{"only a non-shell pane", session, tiledSubstitutions{"block:a": filesystemFlavor}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*nativeSettle)
+			defer cancel()
+			started := time.Now()
+			ids, _, err := c.awaitNative(ctx, tc.session, tc.replaced)
+			if err != nil || !maps.Equal(ids, snapshot.IDMap{"session:a": "session:a"}) || time.Since(started) < nativeSettle {
+				t.Fatalf("did not settle: ids %v, err %v after %s", ids, err, time.Since(started))
+			}
+		})
 	}
 }
 

@@ -32,21 +32,9 @@ func mixedFixture(t *testing.T, native bool) (
 		if native {
 			installHook(t, s, "fish", filepath.Join(s.root, "saved"))
 		}
-		for i, pair := range s.client.Env {
-			if path, ok := strings.CutPrefix(pair, "PATH="); ok {
-				s.client.Env[i] = "PATH=" + s.root + ":" + path
-			}
-		}
-		script := "#!/bin/sh\nset -eu\nprintf 'resumed %s\\n' \"$2\"\n"
-		path := filepath.Join(s.root, "rr-test-agent")
-		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
-			t.Fatal(err)
-		}
 	})
-	shell := map[string]any{"block": map[string]any{
-		"flavor": shellFlavor, "label": "terminal",
-		"options": shellOptions{Shell: fish, Login: new(bool), CWD: s.root},
-	}}
+	shell := createNode{Block: &createBlock{Flavor: shellFlavor, Label: "terminal",
+		Options: shellOptions{Shell: fish, Login: new(bool), CWD: s.root}}}
 	files := map[string]any{"block": map[string]any{
 		"flavor": filesystemFlavor, "label": "files",
 		"options": map[string]string{"working_dir": s.root},
@@ -64,7 +52,7 @@ func mixedFixture(t *testing.T, native bool) (
 		"direction": "horizontal", "ratio": 0.4, "before": shell, "after": files,
 	}})
 	dir := filepath.Join(s.root, "saved")
-	resume := commandReceipt(1, "claude", "rr-test-agent")
+	resume := commandReceipt(1, "claude", "echo")
 	resume.SessionID, resume.BlockID = string(mixed.ID), string(mixed.Windows[0].Blocks[0])
 	if err := s.client.SetReceipt(t.Context(), dir, resume); err != nil {
 		t.Fatal(err)
@@ -141,7 +129,7 @@ func TestSaveNonShellPrivateServer(t *testing.T) {
 		kept.Deliveries[0].Outcome != state.DeliveryResumed {
 		t.Fatalf("expected delivery only to the neighboring shell: %+v", kept.Deliveries)
 	}
-	waitPaneText(t, s.client, mixed.ID, agent, "resumed "+resume.Conversation)
+	waitPaneText(t, s.client, mixed.ID, agent, "\n--resume "+resume.Conversation)
 	after, err := s.client.view(t.Context(), mixed.ID)
 	if err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("native layout changed: %+v -> %+v (%v)", before, after, err)
@@ -166,7 +154,7 @@ func TestNonShellRestorePrivateServer(t *testing.T) {
 	}
 	compareRestored(t, s.client, saved, rebuilt.IDMap)
 	session := rebuilt.IDMap[snapshot.SourceID(mixed.ID)]
-	waitPaneText(t, s.client, session, rebuilt.IDMap[agent], "resumed "+resume.Conversation)
+	waitPaneText(t, s.client, session, rebuilt.IDMap[agent], "\n--resume "+resume.Conversation)
 	text := paneText(t, s.client, session, rebuilt.IDMap[files])
 	if strings.Contains(text, resume.Conversation) || strings.Contains(text, "stale-command") {
 		t.Fatal("replacement shell received saved input")
@@ -179,7 +167,7 @@ func TestUnknownPlacement(t *testing.T) {
 		{"long", strings.Repeat("x", snapshot.MaxUnsupportedReasonBytes), "bytes omitted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, root := raceClient(t, "0", "0", "EXTRA_PLACEMENT="+tc.placement)
+			client, root := raceClient(t, "1", "0", "EXTRA_PLACEMENT="+tc.placement)
 			saved, report, err := client.Capture(t.Context(), []snapshot.LiveID{"session"})
 			if err != nil || len(report.Unsupported) != 1 {
 				t.Fatalf("capture: %+v %v", report, err)

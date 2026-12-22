@@ -20,8 +20,8 @@ import (
 // session.view did not have; the first GONES session.view answers include a
 // block that list_blocks no longer has. Rex is consistent afterwards. When
 // DUPLAYER is set, every view adds a floating layer that claims the tiled
-// block again. Every pwd call is logged so tests can see whether a raced
-// attempt read any cwd.
+// block again. EXTRA_PLACEMENT replaces the extra block's placement. Every pwd
+// call is logged so tests can see whether a raced attempt read any cwd.
 const raceRexScript = `
 if [ "$1" != --server ] || [ "$2" != unix:///private/tmp/rex-client-test-unused ] || [ "$3" != --autostart=false ]; then exit 2; fi
 method=$8
@@ -35,11 +35,7 @@ case "$method" in
   session.list_blocks)
     printf '%s\n' $((n + 1)) > "$ROOT/n"; printf 'x\n' >> "$ROOT/list.calls"
     extra=
-    if [ "$n" -lt "$RACES" ]; then extra=',{"block_id":"new","label":"terminal","flavor":"com.superlogical.terminal.shell","placement":"placed","window_id":"window"}'; fi
-    if [ -n "$EXTRA_PLACEMENT" ]; then
-      extra=',{"block_id":"new","flavor":"plugin",
-        "placement":"'"$EXTRA_PLACEMENT"'","window_id":"window"}'
-    fi
+    if [ "$n" -lt "$RACES" ]; then extra=',{"block_id":"new","label":"terminal","flavor":"com.superlogical.terminal.shell","placement":"'"${EXTRA_PLACEMENT:-placed}"'","window_id":"window"}'; fi
     printf '{"blocks":[{"block_id":"block","label":"terminal","flavor":"com.superlogical.terminal.shell","placement":"placed","window_id":"window"}%s]}\n' "$extra" ;;
   com.superlogical.terminal.pwd) printf 'x\n' >> "$ROOT/pwd.calls"; /bin/cat "$ROOT/pwd.json" ;;
   com.superlogical.terminal.process) /bin/cat "$ROOT/process.json" ;;
