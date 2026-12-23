@@ -125,7 +125,7 @@ func TestAwaitNativeKeepsPollingWhileViewRaces(t *testing.T) {
 	session := snapshot.Session{ID: "session", Label: "saved", ActiveWindow: "window", Windows: []snapshot.Window{{ID: "window", LayerID: "layer", Focus: "block", Layout: snapshot.Node{Block: &snapshot.Block{ID: "block", CWD: "/"}}}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*nativeSettle+5*time.Second)
 	defer cancel()
-	settled, err := c.awaitNative(ctx, []snapshot.Session{session}, nil)
+	settled, err := c.awaitNative(ctx, []snapshot.Session{session}, nil, nativeReadyWait)
 	if err != nil || !maps.Equal(settled[0].ids, snapshot.IDMap{"session": "session", "window": "window", "layer": "layer", "block": "block"}) {
 		t.Fatalf("awaitNative(session) = %v, %v; want the live IDs after the race clears", settled, err)
 	}

@@ -41,8 +41,10 @@ type AutoResult struct {
 	CaptureForegroundSkipped  []snapshot.Skip              `json:"capture_foreground_skipped,omitempty"`
 }
 
-// AutoCycle holds the same nonblocking lock as manual save and restore for its
-// entire decision, recovery, and publication. An unchanged capture also succeeds.
+// AutoCycle runs one cycle, and a second one when Rex restarted under the
+// first. launchd ignores the socket's changes while a cycle runs, so the new
+// server would otherwise wait for the next interval. Both use the executable
+// resolved at the start.
 func (c Client) AutoCycle(ctx context.Context, dir string, wait, timeout time.Duration) (out AutoResult, err error) {
 	out.State, out.RestoreOutcome = "unreadable", "not_checked"
 	defer func() {
@@ -64,6 +66,19 @@ func (c Client) AutoCycle(ctx context.Context, dir string, wait, timeout time.Du
 		out.State = "unavailable"
 		return out, err
 	}
+	first, err := c.autoCycle(ctx, dir, wait, out)
+	if err != nil && first.InstanceID != "" {
+		if now, waitErr := c.waitAvailable(ctx, wait); waitErr == nil && now.InstanceID != first.InstanceID {
+			return c.autoCycle(ctx, dir, wait, out)
+		}
+	}
+	return first, err
+}
+
+// autoCycle holds the same nonblocking lock as manual save and restore for its
+// entire decision, recovery, and publication. An unchanged capture also succeeds.
+// It returns out with what the cycle found and did.
+func (c Client) autoCycle(ctx context.Context, dir string, wait time.Duration, out AutoResult) (_ AutoResult, err error) {
 	store, err := state.Open(dir)
 	if err != nil {
 		if errors.Is(err, state.ErrLocked) {

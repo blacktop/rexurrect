@@ -141,17 +141,21 @@ type paneDelivery struct {
 // awaitShells waits for the shells in panes to finish starting, because each
 // pane gets only one delivery per server instance. Panes still not ready when
 // it gives up are left to their delivery, which records why it skipped them.
+// The first round does not count towards deliveryHookWait: every mailbox a
+// killed shell left costs a call, so it can be slow without a shell starting.
 func (c Client) awaitShells(ctx context.Context, store *state.Store, panes []paneDelivery) error {
-	deadline := time.Now().Add(deliveryHookWait)
+	var deadline time.Time
 	for {
 		waiting := slices.DeleteFunc(slices.Clone(panes), func(p paneDelivery) bool {
 			return c.shellStarted(ctx, store, p)
 		})
-		if len(waiting) < len(panes) {
-			deadline = time.Now().Add(deliveryHookWait)
-		}
-		if ctx.Err() != nil || len(waiting) == 0 || time.Now().After(deadline) {
+		if ctx.Err() != nil || len(waiting) == 0 {
 			return ctx.Err()
+		}
+		if deadline.IsZero() || len(waiting) < len(panes) {
+			deadline = time.Now().Add(deliveryHookWait)
+		} else if time.Now().After(deadline) {
+			return nil
 		}
 		panes = waiting
 		pause(ctx, deliveryHookPoll)

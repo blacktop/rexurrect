@@ -300,7 +300,7 @@ func (c Client) decideNative(ctx context.Context, e state.Envelope, latest map[s
 	if len(restored) == 0 {
 		return nil, nil
 	}
-	settled, err := c.awaitNative(ctx, restored, substitutionsIn(e.Report))
+	settled, err := c.awaitNative(ctx, restored, substitutionsIn(e.Report), nativeReadyWait)
 	if err != nil {
 		return nil, err
 	}
@@ -372,10 +372,12 @@ type nativeWait struct {
 // fewer resources, so the saved inventory cannot say when Rex is done: a
 // session is ready once every pane reports its working directory and nothing
 // in the session has changed for nativeSettle. One loop polls every session
-// in turn, so they settle together. It gives up when nativeReadyWait passes
-// without another session becoming ready.
+// in turn, so they settle together. It gives up when idle passes without
+// another session becoming ready, counted from the end of the first round: no
+// session can settle in that one, and right after a boot it alone can take
+// longer than idle.
 func (c Client) awaitNative(
-	ctx context.Context, sessions []snapshot.Session, saved tiledSubstitutions,
+	ctx context.Context, sessions []snapshot.Session, saved tiledSubstitutions, idle time.Duration,
 ) ([]*nativeWait, error) {
 	all := make([]*nativeWait, 0, len(sessions))
 	for _, session := range sessions {
@@ -389,7 +391,7 @@ func (c Client) awaitNative(
 		})
 	}
 	waiting := all
-	deadline := time.Now().Add(nativeReadyWait)
+	var deadline time.Time
 	for {
 		var pending []*nativeWait
 		for _, w := range waiting {
@@ -397,9 +399,7 @@ func (c Client) awaitNative(
 			if err != nil {
 				return nil, err
 			}
-			if settled {
-				deadline = time.Now().Add(nativeReadyWait)
-			} else {
+			if !settled {
 				pending = append(pending, w)
 			}
 		}
@@ -409,7 +409,9 @@ func (c Client) awaitNative(
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("waiting for the Rex server to restore session %s (%s): %w", pending[0].session.ID, pending[0].progress, ctx.Err())
 		}
-		if time.Now().After(deadline) {
+		if deadline.IsZero() || len(pending) < len(waiting) {
+			deadline = time.Now().Add(idle)
+		} else if time.Now().After(deadline) {
 			return nil, fmt.Errorf("the Rex server is still restoring session %s (%s); retry later", pending[0].session.ID, pending[0].progress)
 		}
 		waiting = pending

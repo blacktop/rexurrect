@@ -566,34 +566,50 @@ func holdAutoLock(t *testing.T, dir string) func() {
 	return release
 }
 
-func TestAutoRejectsChangedInstanceBeforeSave(t *testing.T) {
-	root := t.TempDir()
-	count := filepath.Join(root, "called")
-	c := scriptClient(t, `
+// A cycle that Rex restarts under saves nothing it captured across the two
+// servers. It starts over on the new one instead of leaving that to the next
+// interval. A cycle that failed on a server still running is not repeated.
+func TestAutoStartsOverAfterMidCycleRestart(t *testing.T) {
+	const script = `
+echo "$6:$8" >> "$CALLS"
 case "$6:$8" in
   whoami:*)
     instance=original
-    if test -e "$CALLED"; then instance=changed; fi
-    : > "$CALLED"
+    if [ "$(wc -l < "$CALLS")" -gt 1 ]; then instance=$LATER; fi
     printf '{"host_id":"host","instance_id":"%s","rex_version":"version"}\n' "$instance" ;;
   api:server.version) printf '%s\n' '{"rex_version":"version","commit":"commit"}' ;;
-  api:session.list) printf '%s\n' '{"sessions":[]}' ;;
+  api:session.list)
+    if [ "$LATER" = original ]; then echo malformed; else printf '%s\n' '{"sessions":[]}'; fi ;;
   *) exit 1 ;;
 esac
-`, "CALLED="+count)
-	dir := filepath.Join(root, "saved")
-	store, err := state.Open(dir)
-	if err != nil {
-		t.Fatal(err)
+`
+	cycle := func(later string) (out AutoResult, captures int, err error) {
+		root := t.TempDir()
+		log, dir := filepath.Join(root, "calls"), filepath.Join(root, "saved")
+		store, err := state.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = store.Publish(state.Envelope{CapturedAt: time.Now().UTC(), RexVersion: "version", Commit: "commit", HostID: "host", InstanceID: "original", Snapshot: snapshot.Snapshot{Version: snapshot.Version}, Report: &snapshot.Report{}}, false)
+		if err := errors.Join(err, store.Close()); err != nil {
+			t.Fatal(err)
+		}
+		out, err = scriptClient(t, script, "CALLS="+log, "LATER="+later).AutoCycle(t.Context(), dir, time.Second, 10*time.Second)
+		calls, readErr := os.ReadFile(log)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return out, strings.Count(string(calls), "api:server.version\n"), err
 	}
-	_, err = store.Publish(state.Envelope{CapturedAt: time.Now().UTC(), RexVersion: "version", Commit: "commit", HostID: "host", InstanceID: "original", Snapshot: snapshot.Snapshot{Version: snapshot.Version}, Report: &snapshot.Report{}}, false)
-	if err := errors.Join(err, store.Close()); err != nil {
-		t.Fatal(err)
+
+	// The second cycle still found generation 1, so the first saved nothing.
+	out, _, err := cycle("restarted")
+	if err != nil || out.State != "new_instance" || out.InstanceID != "restarted" || out.Generation != 1 || out.Reason != "" {
+		t.Fatalf("cycle that Rex restarted under: %+v %v", out, err)
 	}
-	files := savedFiles(t, dir)
-	out, err := c.AutoCycle(t.Context(), dir, time.Second, time.Second)
-	if err == nil || !strings.Contains(out.Reason, "instance changed") || out.SavedGeneration != 0 || !reflect.DeepEqual(files, savedFiles(t, dir)) {
-		t.Fatalf("changed instance was saved: %+v %v", out, err)
+	out, captures, err := cycle("original")
+	if err == nil || out.State != "same_instance" || out.Reason != err.Error() || captures != 1 {
+		t.Fatalf("failure on the same server: %+v %v after %d captures, want 1", out, err, captures)
 	}
 }
 

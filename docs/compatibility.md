@@ -507,7 +507,9 @@ accepts that live state and the next save records it. The server instance is che
 again right before the record is written. All live sessions are polled in one
 loop, so they settle together. When 30 seconds pass without another session
 settling, the restore fails with "the Rex server is still restoring session",
-which a later cycle retries. Nothing is created, configured,
+which a later cycle retries. That time starts after the first round of the
+loop, in which nothing can settle: right after a boot, one round over 22
+sessions can take longer than that by itself. Nothing is created, configured,
 replayed, or typed for a native session, and its receipts stay bound to the
 unchanged block IDs. Every other saved session is created as before, so a
 session destroyed after the last save, which Rex's snapshot no longer holds,
@@ -625,18 +627,18 @@ Each pane gets one delivery per server instance, so before the first one
 rexurrect waits for the shells of all panes still to be delivered. A shell
 counts as started when the pid it announced is a process of its pane now (a
 shell killed with the server leaves its announcement behind) and the
-announcement is three seconds old, because the hook announces itself while
-the shell may still be sourcing its config. A shell already running a program
+announcement is three seconds old, because the hook announces itself while the
+shell may still be sourcing its config. A shell already running a program
 counts too. The wait ends once 10 seconds pass without another shell starting,
-and is skipped when no pane has a mailbox at all. A pane that is still not
-ready is skipped with its reason. In a live restart of 59 fish panes every
-hook had announced itself 2.3 seconds after the server started, and with 24
-fish starting at once the first prompt came at most 0.44 seconds after the
-announcement. A config that runs for several seconds after the hook's line
-outlasts this wait, and then a pane is skipped because the hook did not claim
-its request in time, or is recorded as `resumed` although the command never
-ran. With an eight second delay there, a restart of 3 sessions with 6
-receipts skipped 2 and lost 1.
+also counted from the end of the first round, and is skipped when no pane has a
+mailbox at all. A pane that is still not ready is skipped with its reason. In a
+live restart of 59 fish panes every hook had announced itself 2.3 seconds after
+the server started, and with 24 fish starting at once the first prompt came at
+most 0.44 seconds after the announcement. A config that runs for several
+seconds after the hook's line outlasts this wait, and then a pane is skipped
+because the hook did not claim its request in time, or is recorded as `resumed`
+although the command never ran. With an eight second delay there, a restart of
+3 sessions with 6 receipts skipped 2 and lost 1.
 
 For a block that passed the gate rexurrect reads the hook's announcement,
 requires the announced hook to match the pane's shell and pid, records
@@ -1258,7 +1260,12 @@ try again. launchd runs
 only one instance of a label, and the existing nonblocking state lock prevents
 overlapping cycles and manual state operations, including across different
 labels pointed at the same directory. An interval missed while the job is
-running or the machine is asleep is not a queued replay.
+running or the machine is asleep is not a queued replay, and neither is a
+socket change: when Rex restarted under a running cycle, the next one came a
+full interval later. A cycle that fails therefore checks whether the server
+instance changed since it started and, if so, runs once more at once, within
+the same `--timeout`. A failure on the same instance is left to the next
+interval. `TestAutoStartsOverAfterMidCycleRestart` covers both.
 
 Each automatic log defaults to a 1 MiB cap. `--log-max-bytes` accepts 1024
 through 67108864 bytes. Each write opens the expected log inode in append mode

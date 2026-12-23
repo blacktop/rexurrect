@@ -37,9 +37,16 @@ esac
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*nativeSettle)
 		defer cancel()
-		settled, err := c.awaitNative(ctx, []snapshot.Session{session}, nil)
+		settled, err := c.awaitNative(ctx, []snapshot.Session{session}, nil, nativeReadyWait)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("an unpopulated session settled: %+v, err %v", settled, err)
+		}
+	})
+	t.Run("missing shell gives up", func(t *testing.T) {
+		t.Parallel()
+		settled, err := c.awaitNative(t.Context(), []snapshot.Session{session}, nil, time.Second)
+		if err == nil || !strings.Contains(err.Error(), "still restoring session session:a") {
+			t.Fatalf("waited past the idle limit: %+v, err %v", settled, err)
 		}
 	})
 	for _, tc := range []struct {
@@ -55,7 +62,7 @@ esac
 			ctx, cancel := context.WithTimeout(t.Context(), 3*nativeSettle)
 			defer cancel()
 			started := time.Now()
-			settled, err := c.awaitNative(ctx, []snapshot.Session{tc.session}, tc.replaced)
+			settled, err := c.awaitNative(ctx, []snapshot.Session{tc.session}, tc.replaced, nativeReadyWait)
 			if err != nil || len(settled) != 1 || !maps.Equal(settled[0].ids, snapshot.IDMap{"session:a": "session:a"}) || time.Since(started) < nativeSettle {
 				t.Fatalf("did not settle: %+v, err %v after %s", settled, err, time.Since(started))
 			}
@@ -86,7 +93,7 @@ esac
 	}
 	saved := []snapshot.Session{{ID: "session:a"}, {ID: "session:late"}, {ID: "session:b"}, {ID: "session:c"}, {ID: "session:d"}}
 	started := time.Now()
-	settled, err := c.awaitNative(t.Context(), saved, nil)
+	settled, err := c.awaitNative(t.Context(), saved, nil, nativeReadyWait)
 	took := time.Since(started)
 	if err != nil || len(settled) != len(saved) {
 		t.Fatalf("awaitNative: %+v %v", settled, err)
@@ -102,6 +109,24 @@ esac
 	}
 	if first, late := settled[0].changed, settled[1].changed; !late.After(first) {
 		t.Fatalf("the late session's wait started at %s, not after %s", late, first)
+	}
+}
+
+// Right after a boot, capturing every session once can take longer than the
+// idle limit. No session can settle in that first round, so it must not count.
+func TestAwaitNativeOutlastsSlowFirstRound(t *testing.T) {
+	t.Parallel()
+	c := scriptClient(t, `
+if [ ! -e "$STARTED" ]; then : > "$STARTED"; sleep 4; fi
+case "$6:$8" in
+  api:session.view) printf '%s\n' '{"session_id":"session:a","windows":[]}' ;;
+  api:session.list_blocks) printf '%s\n' '{"blocks":[]}' ;;
+  *) exit 1 ;;
+esac
+`, "STARTED="+filepath.Join(t.TempDir(), "started"))
+	settled, err := c.awaitNative(t.Context(), []snapshot.Session{{ID: "session:a"}}, nil, 3*time.Second)
+	if err != nil || len(settled) != 1 {
+		t.Fatalf("gave up after the first round: %+v %v", settled, err)
 	}
 }
 
@@ -121,7 +146,9 @@ func restartNative(t *testing.T, s *isolatedServer, dir string, want []snapshot.
 		}
 		var out AutoResult
 		if err == nil {
-			out, err = s.client.AutoCycle(t.Context(), dir, DefaultAutoWait, privateCycleTimeout)
+			// The server just answered. A longer wait would only be spent
+			// looking for one that crashed under the cycle.
+			out, err = s.client.AutoCycle(t.Context(), dir, 10*time.Second, privateCycleTimeout)
 			err = errors.Join(err, s.died())
 		}
 		if err == nil {
