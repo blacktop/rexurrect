@@ -3,7 +3,7 @@
 #
 #   . /path/to/rexurrect.sh
 #
-# Each function's name is the harness rexurrect replays after a restart.
+# Each function's name is the command Rex runs again after a restart.
 codex() { rexurrect-launch codex codex "$@"; }
 claude() { rexurrect-launch claude claude "$@"; }
 omp() { rexurrect-launch omp omp "$@"; }

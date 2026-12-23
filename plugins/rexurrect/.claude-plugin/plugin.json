@@ -1,7 +1,7 @@
 {
   "name": "rexurrect",
-  "version": "0.3.0",
-  "description": "Register and inspect explicit agent receipts for Rex session recovery.",
+  "version": "0.4.0",
+  "description": "Let Rex resume Codex, Claude Code, Antigravity and omp conversations after a restart.",
   "author": { "name": "blacktop", "url": "https://github.com/blacktop" },
   "homepage": "https://github.com/blacktop/rexurrect",
   "repository": "https://github.com/blacktop/rexurrect",

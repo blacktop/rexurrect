@@ -1,31 +1,29 @@
 ---
 name: status
-description: Read-only checks for rexurrect's automatic job, current snapshot, and explicitly registered Codex, Claude, or Antigravity CLI conversations in Rex.
+description: Read-only check of which Codex, Claude, Antigravity CLI, or omp conversations Rex will resume after a restart, and why it would skip one.
 ---
 
-Use the user's stated Rex endpoint and rexurrect state directory. If none were
-provided, use the macOS defaults documented in [the package README](../../README.md).
 Do not infer account identity from home directories, process arguments, shell
 startup files, credentials, or environment dumps.
 
-Run these read-only commands with the selected endpoint and state directory:
+Run these read-only commands:
 
-- `rexurrect version`
-- `rexurrect agent status --json`
-- `rexurrect status --server ENDPOINT --state-dir DIRECTORY --json`
-- `rexurrect receipt list --server ENDPOINT --state-dir DIRECTORY --json`
+- `rex config check`: the resume rules must include `rexurrect-launch`.
+- `rex block ls`: the panes of the session.
+- `rex block call -b BLOCK program_resume_records` for each pane that runs an
+  agent.
 
-Use real argument values in place of `ENDPOINT` and `DIRECTORY`; preserve paths
-with spaces as separate quoted arguments. Report whether the automatic job is
-installed and loaded, which snapshot is current, and which relevant Rex blocks
-have a registered host, command, and conversation. Highlight missing receipts,
-inert legacy entries, failed cleanup, or mismatches with the account the user
-expected. Do not expose unrelated private conversation identifiers in a broad
-status summary.
+Report which panes have a record that is both `chosen` and `trusted`, with its
+agent type, command, and conversation. Explain the others:
 
-Receipt registration proves only that recovery has an explicit command to
-attempt. It does not prove successful login, model access, or an agent that
-actually resumed. For a previously authorized restart check, inspect the
-resulting restore status and then verify the actual conversation identities.
-Do not run save, restore, auto, receipt set/clear, plugin installation, hook
-trust changes, or a Rex restart as part of this read-only status skill.
+- No record: the agent was started without `rexurrect-launch`, its hook is not
+  trusted yet, or it has not had its first turn (agy and omp report only then).
+- `untrusted_reason` is `no_rule`: the rule from `rex/init.lua` is missing, or
+  the agent was started without the launcher and Rex's own rule for it is off.
+- The command does not name the account the user expected: the wrapper passes
+  the wrong second argument to `rexurrect-launch`.
+
+A record does not prove a login, model access, or that a conversation will
+resume. Do not expose unrelated conversation identifiers in a broad summary. Do
+not send input, change the configuration or hook trust, or restart Rex as part
+of this read-only skill.

@@ -6,7 +6,7 @@
     {
       "name": "rexurrect",
       "source": "./plugins/rexurrect",
-      "description": "Register and inspect explicit agent receipts for Rex session recovery."
+      "description": "Let Rex resume Codex, Claude Code, Antigravity and omp conversations after a restart."
     }
   ]
 }

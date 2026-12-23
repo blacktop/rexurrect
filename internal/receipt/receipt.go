@@ -201,7 +201,7 @@ func (g ClearGuard) Validate() error {
 }
 
 // Matches reports whether r satisfies every supplied guard field. The command
-// guard compares against the name rexurrect would type, so a launcher can
+// guard compares against the name rexurrect would type, so a caller can
 // clear a legacy receipt registered under the same command name. Conversation
 // UUIDs compare case-insensitively because ValidConversationID accepts both
 // hex cases.

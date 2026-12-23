@@ -142,8 +142,7 @@ func TestPluginCodexDiscovery(t *testing.T) {
 	for _, hook := range result.Plugin.Hooks {
 		events = append(events, hook.EventName)
 	}
-	slices.Sort(events)
-	if !slices.Equal(events, []string{"sessionEnd", "sessionStart"}) {
-		t.Fatalf("Codex discovered hooks %v, want SessionStart and SessionEnd", events)
+	if !slices.Equal(events, []string{"sessionStart"}) {
+		t.Fatalf("Codex discovered hooks %v, want SessionStart", events)
 	}
 }

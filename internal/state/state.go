@@ -224,7 +224,7 @@ func (s *Store) Close() error { return s.lock.Close() }
 // Dir is the state directory this store locks.
 func (s *Store) Dir() string { return s.dir }
 
-// OpenWait is the bounded lock acquisition path for short-lived receipt hooks.
+// OpenWait is the bounded lock acquisition path for the receipt commands.
 // Save, restore, and auto retain Open's nonblocking exclusion behavior.
 func OpenWait(ctx context.Context, dir string, timeout time.Duration) (*Store, error) {
 	if timeout <= 0 {

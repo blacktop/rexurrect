@@ -798,6 +798,13 @@ reads as such. `restore --json` carries the same counts as `recovery`.
 
 ## Opt-in agent receipts (S3a)
 
+The agent plugin no longer writes receipts: since version 0.4 it registers each
+conversation with Rex, which resumes it (see the
+[plugin README](../plugins/rexurrect/README.md)). rexurrect still replays the
+receipts that earlier versions of the plugin wrote, and those you set yourself,
+as described here. `TestProgramResumePrivateServer` covers the plugin's path
+with the shipped launcher, hook, and Lua rule across two real server restarts.
+
 The receipt CLI uses the same explicit endpoint, private state directory,
 non-autostarting Rex client, per-call deadline, and exclusive state lock as
 save and restore. `set` requires a currently registered terminal block in the
@@ -816,16 +823,15 @@ are still read. The array has at most 1024 entries; the file is limited to
 
 The key is the full Rex `session:UUID` and `block:UUID` pair. `host` is the
 agent type, `codex`, `claude`, `omp`, or `agy`, and selects the resume syntax.
-`command` is the exact command name the launcher was started as and the word
-rexurrect types; it matches `[A-Za-z_][A-Za-z0-9_.-]{0,63}`, so it is a bare
-word with no spaces, metacharacters, or leading dash. Reserved shell words are
-excluded.
-Conversation IDs must be UUIDs.
-Optional models match `[a-z][a-z0-9]*([.-][a-z0-9]+)*` and have at most 128
-bytes. Optional effort is `low`, `medium`, `high`, or `xhigh`. Registration
-rejects unknown fields, duplicate keys, an unknown host, a missing host or
-command, paths, whitespace, and shell metacharacters. No receipt contains
-credentials, environment variables, executable paths, or cwd.
+`command` is the word rexurrect types; it matches
+`[A-Za-z_][A-Za-z0-9_.-]{0,63}`, so it is a bare word with no spaces,
+metacharacters, or leading dash. Reserved shell words are excluded.
+Conversation IDs must be UUIDs. Optional models match
+`[a-z][a-z0-9]*([.-][a-z0-9]+)*` and have at most 128 bytes. Optional effort is
+`low`, `medium`, `high`, or `xhigh`. Registration rejects unknown fields,
+duplicate keys, an unknown host, a missing host or command, paths, whitespace,
+and shell metacharacters. No receipt contains credentials, environment
+variables, executable paths, or cwd.
 
 Entries written before format 2 carry a legacy `harness` instead of `host` and
 `command`, and keep the execution semantics format 1 gave them: previously
@@ -906,137 +912,18 @@ block is in that session and `clear` matches only that session.
 
 `list` optionally filters by `--session` and/or `--block`. `clear` optionally
 takes `--conversation UUID` and `--command NAME` as guards; under the lock it
-removes only a receipt matching every supplied guard, so a late SessionEnd hook
-cannot clear a newer receipt in the same pane, and a launcher's exit cleanup
-cannot clear a receipt another command registered. With both guards, both must
-match. The command guard uses the same name grammar as `set` and also matches
-a legacy entry whose harness is that name. The released `--harness` guard
-remains an alias for older wrappers. Supplying both command-name flags with
-different values is an error. A guard that matches nothing is a successful no-op.
-Receipt commands wait up to 30 seconds for the state lock and return an explicit
-timeout error if it stays held. `set` and `clear` accept `--lock-timeout
-DURATION` (positive, at most 60 seconds) to shorten that wait; a hook whose host
-enforces a hard deadline, such as a Codex SessionEnd hook limited to 3 seconds,
-should pass a shorter value so a contended lock produces a reported failure
-instead of a killed process. The default stays 30 seconds. Save, restore, and
-automatic cycles retain their nonblocking lock behavior. Clearing affects future
-saves, not an already published generation.
-
-### Hook and wrapper examples
-
-The [agent plugin](../plugins/rexurrect/README.md) is the packaged setup
-for Codex, Claude Code, and the Antigravity CLI. It keeps its scripts and skills
-together and provides repository marketplace metadata. The examples below are
-the manually managed alternative for Claude Code and Codex. When migrating, remove only the old rexurrect hook entries after
-the plugin is installed and trusted; retain Rex's own session-start hook and
-other unrelated hooks.
-
-These are documentation examples only; the tool does not install hooks or edit
-dotfiles. The [Claude Code hook reference](https://code.claude.com/docs/en/hooks)
-defines the JSON input on stdin. The manual setup uses the plugin's
-[receipt hook](../plugins/rexurrect/scripts/receipt-hook.sh) with the `claude`
-host argument; copy it to a fixed path such as
-`~/.agents/hooks/rexurrect-claude.sh`, start Claude through the plugin's
-[`rexurrect-launch`](../plugins/rexurrect/shell/rexurrect-launch), and merge
-these entries into the Claude Code settings. SessionStart's model takes
-priority over the launcher's recorded default when supplied.
-
-```json
-{"hooks":{"SessionStart":[{"matcher":"startup|resume|clear|compact|fork","hooks":[{"type":"command","command":"sh \"$HOME/.agents/hooks/rexurrect-claude.sh\" claude","timeout":60}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"sh \"$HOME/.agents/hooks/rexurrect-claude.sh\" claude","timeout":3}]}]}}
-```
-
-#### Codex lifecycle hook
-
-Fresh Codex conversations need lifecycle hooks as well as the account wrappers.
-Interactive Codex must run with `--no-daemon` inside Rex so its hooks receive
-the owning pane's context and end when that foreground session exits. A TUI
-attached to a shared daemon does not provide that lifecycle. This path was
-verified with Codex CLI 0.163.0.
-Upgrade rexurrect first and confirm that `receipt set --help` lists `--host`
-and `--command`. Install `jq` if it is missing. The manual
-setup uses the same [receipt hook](../plugins/rexurrect/scripts/receipt-hook.sh)
-as the packaged plugin. From a stable checkout, copy it to a fixed path:
-
-```sh
-rr_plugin=/absolute/path/to/rexurrect/plugins/rexurrect
-mkdir -p "$HOME/.agents/hooks"
-cp -n "$rr_plugin/scripts/receipt-hook.sh" "$HOME/.agents/hooks/rexurrect-codex.sh"
-```
-
-If the destination already exists, review and update it before continuing.
-Merge these two entries into the `hooks.json` of each Codex home you launch
-from Rex. Both use the `codex` host argument; the launcher supplies the exact
-harness through `RR_HARNESS` and `RR_HOST`. Preserve existing entries,
-including Rex's own `rex __internal session-start --agent codex` hook. Do not
-replace the whole file or copy trust hashes from another Codex home.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "^(startup|resume|clear|fork)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh \"$HOME/.agents/hooks/rexurrect-codex.sh\" codex",
-            "timeout": 60
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh \"$HOME/.agents/hooks/rexurrect-codex.sh\" codex",
-            "timeout": 3
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-The [Codex hook payload](https://learn.chatgpt.com/docs/hooks) supplies the
-conversation ID and model. The longer startup deadline leaves room for the
-normal state-lock wait. The exit hook uses a 1500 ms lock wait and both receipt
-guards, but its three-second host deadline can still interrupt a slow Rex call.
-The launcher below provides a second cleanup attempt.
-The hook records the model supplied by Codex and leaves effort empty because
-the payload does not provide it; replay uses that account's effort default.
-Compaction keeps the existing receipt. Nested agent invocations and invocations
-without the launcher's ownership markers do not register or clear receipts.
-
-#### Agent launcher
-
-The plugin's [`rexurrect-launch`](../plugins/rexurrect/shell/rexurrect-launch)
-is a POSIX `sh` script; install it on PATH and route `codex`, `claude`, and
-`agy` through it with the provided [`rexurrect.sh`](../plugins/rexurrect/shell/rexurrect.sh)
-functions for bash and zsh or the [`codex.fish`](../plugins/rexurrect/shell/codex.fish),
-[`claude.fish`](../plugins/rexurrect/shell/claude.fish), and
-[`agy.fish`](../plugins/rexurrect/shell/agy.fish) functions for fish.
-The function name is the command rexurrect replays. The ownership markers,
-`--no-daemon` rules, model and effort capture, exit cleanup, and limits are
-described in the plugin README's
-[ownership section](../plugins/rexurrect/README.md#give-the-root-agent-explicit-ownership);
-this document does not repeat them.
-
-Start `codex --no-daemon` and use `/hooks` to review and trust the two new
-definitions; a daemon-attached TUI does not list newly installed hooks. Then
-open a fresh conversation through the launcher and check
-`rexurrect receipt list` with your configured endpoint and state directory.
-Each entry must have the correct Rex block, harness, and conversation UUID.
-Exit normally and verify that the matching receipt disappears. If either
-operation fails, resolve that failure before relying on automatic resume.
-Use a user-initiated Rex restart for the final recovery check, and verify the
-actual resumed conversation identities; a completed layout journal alone is
-not proof that Codex resumed successfully.
-Codex 0.163.0 refuses to reopen a thread still held by the shared daemon and
-asks you to close it in the other app. Quitting only the attached TUI can leave
-the thread open; release it deliberately before relying on foreground recovery.
+removes only a receipt matching every supplied guard, so a late cleanup cannot
+clear a newer receipt in the same pane or one that another command registered.
+With both guards, both must match. The command guard uses the same name grammar
+as `set` and also matches a legacy entry whose harness is that name. The
+released `--harness` guard remains an alias for older wrappers. Supplying both
+command-name flags with different values is an error. A guard that matches
+nothing is a successful no-op. Receipt commands wait up to 30 seconds for the
+state lock and return an explicit timeout error if it stays held. `set` and
+`clear` accept `--lock-timeout DURATION` (positive, at most 60 seconds) to
+shorten that wait for a caller with a deadline of its own. The default stays 30
+seconds. Save, restore, and automatic cycles retain their nonblocking lock
+behavior. Clearing affects future saves, not an already published generation.
 
 `TestAgentResumeRoundTrip` uses only a private Rex server and private login
 shell functions, with no agent service connection. The allowlisted functions
@@ -1284,11 +1171,6 @@ format. Truncation affects logs only; snapshot and journal retention is unchange
 if rex.exec and rex.exec.start then
   rex.exec.start({"/opt/homebrew/bin/rexurrect", "agent", "wake"}, {detach = true})
 end
-
-if rex.set then
-  rex.set("resume.trust.claude", false)
-  rex.set("resume.trust.codex", false)
-end
 ```
 
 The executable path is the printing binary's own absolute path; `--label` and
@@ -1298,20 +1180,6 @@ is a Lua string literal and no shell expands it. The snippet carries no
 expires, and wake bounds its own wait. Nothing edits `init.lua`; the user adds
 and removes the lines. `rex config check` accepts the snippet, and reports a
 warning rather than an error if the executable is missing.
-
-The second block removes Rex's built-in `claude` and `codex` Program Resume
-rules. Those rules start the plain `claude --resume <uuid>` or
-`codex resume <uuid>` command in a fresh environment, while an agent started
-through an account wrapper reports the same plain command. On a restart with
-the rules in force, Rex started `claude` under the default account in every
-wrapped pane; Claude Code could not find the conversation there and exited,
-and rexurrect then delivered the wrapper command to the idle shell. Recovery
-depended on that exit, which Claude Code does not document. Without the
-rules, receipts are the only path for both agents; a pane with no receipt gets
-back at most the command the shell hook recorded, typed for Enter. Other built-in rules,
-such as `opencode`, stay in force. A Rex that does not know these settings
-warns and ignores them; `rex config check` lists the rules in force and the
-line that removed each of the others.
 
 `agent wake` is that detached command. It records its parent PID before doing
 anything else, reads the owned plist (absent plist: skip), then polls `whoami`

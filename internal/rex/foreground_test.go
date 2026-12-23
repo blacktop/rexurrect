@@ -153,7 +153,7 @@ func TestForegroundHooks(t *testing.T) {
 				t.Skipf("%s not installed", tc.shell)
 			}
 			dir := t.TempDir()
-			env := paneEnv(t.TempDir(), t.TempDir(), "unix:///unused", dir)
+			env := shellHookEnv(t, dir)
 			block := agentReceipt(1, "").BlockID
 			record := filepath.Join(dir, "foreground", strings.TrimPrefix(block, "block:"))
 			source := "source " + hookScript(t, tc.shell) + "; "

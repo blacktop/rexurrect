@@ -180,7 +180,7 @@ func TestDeliveryHooksCleanUpOnExit(t *testing.T) {
 				// last command, which would skip its exit hook.
 				script := "source " + hookScript(t, tc.shell) + `; command ls -A "$_rr_deliver_dir"` + leftover + "; true"
 				cmd := exec.CommandContext(t.Context(), shell, tc.noConfig, "-i", "-c", script)
-				cmd.Env = paneEnv(t.TempDir(), t.TempDir(), "unix:///unused", dir)
+				cmd.Env = shellHookEnv(t, dir)
 				out, err := cmd.CombinedOutput()
 				if err != nil || strings.TrimSpace(string(out)) != tc.listing {
 					t.Fatalf("hook session: %v\n%s", err, out)
@@ -191,6 +191,13 @@ func TestDeliveryHooksCleanUpOnExit(t *testing.T) {
 			})
 		}
 	}
+}
+
+// shellHookEnv is the environment of a pane's shell whose hooks record into dir.
+func shellHookEnv(t *testing.T, dir string) []string {
+	t.Helper()
+	return []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin", "REX_BLOCK=" + agentReceipt(1, "").BlockID,
+		"REXURRECT_SERVER=unix:///unused", "REXURRECT_STATE_DIR=" + dir}
 }
 
 // installHook points the private home's shell config at rexurrect's hook
