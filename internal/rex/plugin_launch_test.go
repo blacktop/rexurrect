@@ -456,6 +456,15 @@ func TestPluginLauncherResume(t *testing.T) {
 	posix, fish := shellEntries(bin)
 	posix += "claude-work() { RR_ACCOUNT_SENTINEL=keep-me rexurrect-launch claude claude-work \"$@\"; }\n"
 	fish += "function claude-work\n  env RR_ACCOUNT_SENTINEL=keep-me rexurrect-launch claude claude-work $argv\nend\n"
+	// The login shell need not be the one with the wrapper. There the same name
+	// is the plain agent, without the account.
+	posix += "claude-posix() { RR_ACCOUNT_SENTINEL=keep-me rexurrect-launch claude claude-posix \"$@\"; }\n"
+	fish += "function claude-fish\n  env RR_ACCOUNT_SENTINEL=keep-me rexurrect-launch claude claude-fish $argv\nend\n"
+	for _, name := range []string{"claude-posix", "claude-fish"} {
+		if err := os.Symlink("claude", filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(bin, "config", "fish"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +483,7 @@ func TestPluginLauncherResume(t *testing.T) {
 		tc.owned, tc.wantArgs = true, wantArgs
 		return resumeCase{launchCase: tc, runs: 1}
 	}
-	work := one(launchCase{name: "wrapper", host: "claude", command: "claude-work", model: "opus",
+	work := one(launchCase{host: "claude", command: "claude-work", model: "opus",
 		env: []string{"RR_ACCOUNT_SENTINEL="}}, "--resume", testConversation, "--model", "opus")
 	cases := []resumeCase{
 		one(launchCase{name: "codex", host: "codex", command: "codex", model: "gpt-x", effort: "high"},
@@ -485,8 +494,9 @@ func TestPluginLauncherResume(t *testing.T) {
 		one(launchCase{name: "omp", host: "omp", command: "omp"}, "--resume", testConversation),
 		one(launchCase{name: "agy", host: "agy", command: "agy", model: "gemini-4-neon-high"},
 			"--conversation", testConversation, "--model", "gemini-4-neon-high"),
-		work,
 	}
+	inPosix := work
+	inPosix.name, inPosix.command = "wrapper-only-in-zsh-and-bash", "claude-posix"
 	retried, interrupted, left := work, work, work
 	retried.name, retried.status, retried.answers, retried.runs = "killed-then-retried", 137, []string{"\n"}, 2
 	interrupted.name, interrupted.status, interrupted.answers, interrupted.want = "killed-then-ctrl-c", 137, []string{"\x03"}, 130
@@ -499,7 +509,18 @@ RR_ACCOUNT_SENTINEL=keep-me rexurrect-launch claude claude-script "$@"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cases = append(cases, retried, interrupted, left, script)
+	cases = append(cases, retried, interrupted, left, script, inPosix)
+	if path, err := exec.LookPath("fish"); err == nil {
+		// A zsh that hands over to fish at startup runs nothing it was given.
+		zdotdir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(zdotdir, ".zshrc"), []byte("exec "+path+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		inFish := work
+		inFish.name, inFish.command = "wrapper-only-in-fish", "claude-fish"
+		inFish.env = append(inFish.env, "ZDOTDIR="+zdotdir)
+		cases = append(cases, inFish)
+	}
 	// macOS's own shells are older than the ones Homebrew installs.
 	paths := []string{"/bin/bash", "/bin/zsh"}
 	for _, shell := range []string{"fish", "zsh", "bash"} {

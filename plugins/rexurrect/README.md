@@ -164,8 +164,9 @@ What the launcher does:
 - Preserves the arguments, the environment, and the exit status.
 
 After a restart Rex runs `rexurrect-launch resume TYPE COMMAND CONVERSATION
-MODEL EFFORT`. That starts your command in your own shell (`$SHELL`) with the
-agent's resume arguments:
+MODEL EFFORT`. That starts your command with the agent's resume arguments, in
+the first of `$SHELL`, fish, zsh and bash whose configuration defines it as a
+function. A command that none of them defines runs in `$SHELL` from its PATH:
 
 | Agent | Command that runs |
 | --- | --- |
