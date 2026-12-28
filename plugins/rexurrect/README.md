@@ -179,6 +179,10 @@ If the agent exits with an error, as when the network is not up yet, the
 launcher says so and waits: Enter tries again, and Ctrl-C leaves a shell. Until
 you press Ctrl-C, Rex keeps the record, so the next restart tries again too.
 
+agy does not exit without a network: it shows its sign-in screen, although you
+are signed in. So a resume, or a launch with `--conversation`, first waits with
+`curl` until Google's sign-in server answers. Ctrl-C starts agy without waiting.
+
 To launch an executable that is not the PATH `codex`, `claude`, `omp`, or
 `agy`, set `REXURRECT_CODEX`, `REXURRECT_CLAUDE`, `REXURRECT_OMP`, or
 `REXURRECT_AGY` in the function before calling the launcher. Do not set the

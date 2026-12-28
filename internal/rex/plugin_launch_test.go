@@ -28,6 +28,8 @@ const (
 	retryPrompt = "Press Enter to resume the conversation again"
 	// noTokenWarning is printed by a launch Rex gave no token.
 	noTokenWarning = "Rex cannot resume this conversation"
+	// offline makes the first network check of a launch fail.
+	offline = "RR_OFFLINE=1"
 )
 
 // paneEnv is the environment a Rex pane gives the launcher and hooks, with a
@@ -92,6 +94,16 @@ exit "$status"
 		if err := os.WriteFile(filepath.Join(bin, host), []byte(agent), 0700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The launcher's network check. Offline, the wait ends with a Ctrl-C.
+	curl := `#!/bin/sh
+[ -n "${RR_OFFLINE:-}" ] || exit 0
+mkdir "$RR_RECORD/checked" 2>/dev/null && exit 6
+echo waiting
+kill -INT 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0700); err != nil {
+		t.Fatal(err)
 	}
 	for _, name := range append([]string{"rexurrect-launch", "rexurrect.sh"}, fishEntries()...) {
 		if err := os.Symlink(filepath.Join(pack, "shell", name), filepath.Join(bin, name)); err != nil {
@@ -225,6 +237,19 @@ func readRecord(t *testing.T, record, name string) string {
 	return strings.TrimSuffix(string(data), "\n")
 }
 
+// checkWait checks that only agy waits for the network, and only once: it is
+// the agent that takes a missing network for being signed out.
+func checkWait(t *testing.T, tc launchCase, screen []byte) {
+	t.Helper()
+	want := 0
+	if tc.host == "agy" && slices.Contains(tc.env, offline) {
+		want = 1
+	}
+	if got := bytes.Count(screen, []byte("waiting")); got != want {
+		t.Fatalf("waited for the network %d times, want %d: %q", got, want, screen)
+	}
+}
+
 // checkLaunch runs one shell command through the fixture and checks the
 // arguments the agent saw, the exit status, and what Rex was told.
 func checkLaunch(t *testing.T, bin string, tc launchCase, command ...string) {
@@ -237,6 +262,7 @@ func checkLaunch(t *testing.T, bin string, tc launchCase, command ...string) {
 	if status != tc.status {
 		t.Fatalf("launcher exit %d, want %d: %q", status, tc.status, screen)
 	}
+	checkWait(t, tc, screen)
 	if got := readRecord(t, record, "args"); got != strings.Join(tc.wantArgs, "\n") {
 		t.Fatalf("launcher changed arguments: %q, want %q", got, tc.wantArgs)
 	}
@@ -311,6 +337,8 @@ func TestPluginLauncher(t *testing.T) {
 			args: claudeArgs, model: "model-1.2", effort: "high"},
 		{name: "omp-success", host: "omp", command: "omp", args: ompArgs, owned: true,
 			env: []string{"RR_MODEL=ignored", "RR_EFFORT=high"}},
+		{name: "agy-conversation-offline", host: "agy", command: "agy", owned: true,
+			args: []string{"--conversation", testConversation}, env: []string{offline}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -486,11 +514,13 @@ func TestPluginLauncherResume(t *testing.T) {
 	cases := []resumeCase{
 		one(launchCase{name: "codex", host: "codex", command: "codex", model: "gpt-x", effort: "high"},
 			"--no-daemon", "resume", testConversation),
-		one(launchCase{name: "claude", host: "claude", command: "claude", model: "opus", effort: "max"},
+		one(launchCase{name: "claude", host: "claude", command: "claude", model: "opus", effort: "max", env: []string{offline}},
 			"--resume", testConversation, "--model", "opus", "--effort", "max"),
 		one(launchCase{name: "omp", host: "omp", command: "omp"}, "--resume", testConversation),
 		one(launchCase{name: "agy", host: "agy", command: "agy", model: "gemini-4-neon-high"},
 			"--conversation", testConversation, "--model", "gemini-4-neon-high"),
+		one(launchCase{name: "agy-offline", host: "agy", command: "agy", env: []string{offline}},
+			"--conversation", testConversation),
 	}
 	inPosix := work
 	inPosix.name, inPosix.command = "wrapper-only-in-zsh-and-bash", "claude-posix"
@@ -542,6 +572,7 @@ RR_ACCOUNT_SENTINEL=keep-me rexurrect-launch claude claude-script "$@"
 				if bytes.Contains(screen, []byte(noTokenWarning)) {
 					t.Fatalf("the user's command warned although Rex can resume it: %q", screen)
 				}
+				checkWait(t, tc.launchCase, screen)
 				if got := readRecord(t, record, "args"); got != strings.Join(tc.wantArgs, "\n") {
 					t.Fatalf("the agent got %q, want %q", got, tc.wantArgs)
 				}
