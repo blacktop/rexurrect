@@ -157,10 +157,10 @@ What the launcher does:
   duplicated, and `codex agents`, `codex app-server`, and
   `codex remote-control` run unchanged because they exist to talk to that
   daemon.
-- Reads `--model`/`-m` and `--effort` or `-c model_reasoning_effort=` from the
-  arguments, because the hook payloads omit the effort and Claude's may omit
-  the model. A wrapper can preset `RR_MODEL` and `RR_EFFORT` to its account's
-  defaults. omp ignores both, and agy uses only the model.
+- Reads `--model` and `--effort` from the arguments, because the hook payloads
+  omit the effort and Claude's may omit the model. A wrapper can preset
+  `RR_MODEL` and `RR_EFFORT` to its account's defaults. omp ignores both, Codex
+  restores the ones the conversation last used, and agy uses only the model.
 - Preserves the arguments, the environment, and the exit status.
 
 After a restart Rex runs `rexurrect-launch resume TYPE COMMAND CONVERSATION
@@ -171,7 +171,7 @@ function. A command that none of them defines runs in `$SHELL` from its PATH:
 | Agent | Command that runs |
 | --- | --- |
 | `claude` | `COMMAND --resume ID --model M --effort E` |
-| `codex` | `COMMAND resume ID -m M -c model_reasoning_effort="E"` |
+| `codex` | `COMMAND resume ID` |
 | `omp` | `COMMAND --resume ID` |
 | `agy` | `COMMAND --conversation ID --model M` |
 
@@ -193,8 +193,6 @@ only the attached TUI can leave the thread open.
 Codex reports startup, resume, clear, and fork events. Claude also reports
 compaction. Claude subagents never report, and the Claude hook blanks `RR_HOST`
 in that session's tool shells through `CLAUDE_ENV_FILE`.
-Codex's payload supplies its model but no effort. A resume uses the effort from
-the launch arguments, or else the account's default.
 
 ## Antigravity CLI
 

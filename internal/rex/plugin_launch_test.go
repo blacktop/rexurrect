@@ -256,11 +256,10 @@ var (
 	ompArgs    = []string{"arg with spaces", "--resume", "01a15c18-8aae-7774-8c25-1eb59ff7f355"}
 )
 
-// ownedCodex is a Rex-pane launch of codex: --no-daemon is added and the
-// launcher captured the effort from -c model_reasoning_effort.
+// ownedCodex is a Rex-pane launch of codex: --no-daemon is added.
 func ownedCodex(name string) launchCase {
 	return launchCase{name: name, host: "codex", command: "codex", args: codexArgs, owned: true,
-		effort: "high", wantArgs: append([]string{"--no-daemon"}, codexArgs...)}
+		wantArgs: append([]string{"--no-daemon"}, codexArgs...)}
 }
 
 // plain is a launch that must not own the pane: its arguments pass through
@@ -284,15 +283,14 @@ func TestPluginLauncher(t *testing.T) {
 	for _, tc := range []launchCase{
 		ownedCodex("success"),
 		failed,
-		{name: "explicit-no-daemon", host: "codex", command: "codex", owned: true, effort: "high",
+		{name: "explicit-no-daemon", host: "codex", command: "codex", owned: true,
 			args: append([]string{"--no-daemon"}, codexArgs...)},
-		{name: "literal-no-daemon", host: "codex", command: "codex", owned: true, effort: "high",
+		{name: "literal-no-daemon", host: "codex", command: "codex", owned: true,
 			args:     append(slices.Clone(codexArgs), "--", "--no-daemon"),
 			wantArgs: append(append([]string{"--no-daemon"}, codexArgs...), "--", "--no-daemon")},
-		{name: "codex-model-flag", host: "codex", command: "codex", owned: true, model: "gpt-x",
-			args: []string{"-m", "gpt-x", "prompt"}, wantArgs: []string{"--no-daemon", "-m", "gpt-x", "prompt"}},
-		{name: "custom-command", host: "codex", command: "codex-work", owned: true, effort: "high",
-			args: codexArgs, wantArgs: append([]string{"--no-daemon"}, codexArgs...)},
+		// Codex restores its own model, so the option's is not recorded.
+		{name: "codex-model-flag", host: "codex", command: "codex", owned: true,
+			args: []string{"--model", "gpt-x", "prompt"}, wantArgs: []string{"--no-daemon", "--model", "gpt-x", "prompt"}},
 		plain("missing-block", "codex", codexArgs, "REX_BLOCK="),
 		plain("nested-claude", "codex", codexArgs, "CLAUDECODE=1"),
 		plain("nested-codex", "codex", codexArgs, "CODEX_THREAD_ID=outer"),
@@ -487,8 +485,7 @@ func TestPluginLauncherResume(t *testing.T) {
 		env: []string{"RR_ACCOUNT_SENTINEL="}}, "--resume", testConversation, "--model", "opus")
 	cases := []resumeCase{
 		one(launchCase{name: "codex", host: "codex", command: "codex", model: "gpt-x", effort: "high"},
-			"--no-daemon", "resume", testConversation, "-m", "gpt-x", "-c", `model_reasoning_effort="high"`),
-		one(launchCase{name: "codex-defaults", host: "codex", command: "codex"}, "--no-daemon", "resume", testConversation),
+			"--no-daemon", "resume", testConversation),
 		one(launchCase{name: "claude", host: "claude", command: "claude", model: "opus", effort: "max"},
 			"--resume", testConversation, "--model", "opus", "--effort", "max"),
 		one(launchCase{name: "omp", host: "omp", command: "omp"}, "--resume", testConversation),
