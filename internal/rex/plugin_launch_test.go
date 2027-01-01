@@ -237,12 +237,13 @@ func readRecord(t *testing.T, record, name string) string {
 	return strings.TrimSuffix(string(data), "\n")
 }
 
-// checkWait checks that only agy waits for the network, and only once: it is
-// the agent that takes a missing network for being signed out.
+// checkWait checks that only agy and Codex wait for the network, only to resume
+// a conversation, and only once.
 func checkWait(t *testing.T, tc launchCase, screen []byte) {
 	t.Helper()
 	want := 0
-	if tc.host == "agy" && slices.Contains(tc.env, offline) {
+	if (tc.host == "agy" || tc.host == "codex") && slices.Contains(tc.env, offline) &&
+		slices.Contains(tc.wantArgs, testConversation) {
 		want = 1
 	}
 	if got := bytes.Count(screen, []byte("waiting")); got != want {
@@ -283,9 +284,9 @@ var (
 )
 
 // ownedCodex is a Rex-pane launch of codex: --no-daemon is added.
-func ownedCodex(name string) launchCase {
-	return launchCase{name: name, host: "codex", command: "codex", args: codexArgs, owned: true,
-		wantArgs: append([]string{"--no-daemon"}, codexArgs...)}
+func ownedCodex(name string, args []string, env ...string) launchCase {
+	return launchCase{name: name, host: "codex", command: "codex", args: args, owned: true, env: env,
+		wantArgs: append([]string{"--no-daemon"}, args...)}
 }
 
 // plain is a launch that must not own the pane: its arguments pass through
@@ -304,19 +305,16 @@ func TestPluginLauncher(t *testing.T) {
 	requireLoginShell(t)
 	bin := launchFixture(t)
 	launcher := filepath.Join(bin, "rexurrect-launch")
-	failed, defaults := ownedCodex("agent-failed"), ownedClaude("claude-defaults", []string{"prompt"}, "outer-model", "low")
+	failed, defaults := ownedCodex("agent-failed", codexArgs), ownedClaude("claude-defaults", []string{"prompt"}, "outer-model", "low")
 	failed.status, defaults.env = 7, []string{"RR_MODEL=outer-model", "RR_EFFORT=low"}
 	for _, tc := range []launchCase{
-		ownedCodex("success"),
+		ownedCodex("success", codexArgs),
 		failed,
 		{name: "explicit-no-daemon", host: "codex", command: "codex", owned: true,
 			args: append([]string{"--no-daemon"}, codexArgs...)},
-		{name: "literal-no-daemon", host: "codex", command: "codex", owned: true,
-			args:     append(slices.Clone(codexArgs), "--", "--no-daemon"),
-			wantArgs: append(append([]string{"--no-daemon"}, codexArgs...), "--", "--no-daemon")},
+		ownedCodex("literal-no-daemon", append(slices.Clone(codexArgs), "--", "--no-daemon")),
 		// Codex restores its own model, so the option's is not recorded.
-		{name: "codex-model-flag", host: "codex", command: "codex", owned: true,
-			args: []string{"--model", "gpt-x", "prompt"}, wantArgs: []string{"--no-daemon", "--model", "gpt-x", "prompt"}},
+		ownedCodex("codex-model-flag", []string{"--model", "gpt-x", "prompt"}),
 		plain("missing-block", "codex", codexArgs, "REX_BLOCK="),
 		plain("nested-claude", "codex", codexArgs, "CLAUDECODE=1"),
 		plain("nested-codex", "codex", codexArgs, "CODEX_THREAD_ID=outer"),
@@ -339,6 +337,8 @@ func TestPluginLauncher(t *testing.T) {
 			env: []string{"RR_MODEL=ignored", "RR_EFFORT=high"}},
 		{name: "agy-conversation-offline", host: "agy", command: "agy", owned: true,
 			args: []string{"--conversation", testConversation}, env: []string{offline}},
+		ownedCodex("codex-resume-offline", []string{"-m", "gpt-x", "resume", testConversation}, offline),
+		ownedCodex("codex-prompt-offline", []string{"resume the build"}, offline),
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -452,7 +452,7 @@ func TestPluginShellHelpers(t *testing.T) {
 	requireLoginShell(t)
 	bin := launchFixture(t)
 	invoke := map[string]launchCase{
-		`codex 'arg with spaces' -c 'model_reasoning_effort="high"'`: ownedCodex("codex"),
+		`codex 'arg with spaces' -c 'model_reasoning_effort="high"'`: ownedCodex("codex", codexArgs),
 		`claude x --model model-1.2 --effort high`: ownedClaude("claude",
 			[]string{"x", "--model", "model-1.2", "--effort", "high"}, "model-1.2", "high"),
 		`omp x --resume abc`: {name: "omp", host: "omp", command: "omp", args: []string{"x", "--resume", "abc"}, owned: true},
@@ -512,7 +512,7 @@ func TestPluginLauncherResume(t *testing.T) {
 	work := one(launchCase{host: "claude", command: "claude-work", model: "opus",
 		env: []string{"RR_ACCOUNT_SENTINEL="}}, "--resume", testConversation, "--model", "opus")
 	cases := []resumeCase{
-		one(launchCase{name: "codex", host: "codex", command: "codex", model: "gpt-x", effort: "high"},
+		one(launchCase{name: "codex", host: "codex", command: "codex", model: "gpt-x", effort: "high", env: []string{offline}},
 			"--no-daemon", "resume", testConversation),
 		one(launchCase{name: "claude", host: "claude", command: "claude", model: "opus", effort: "max", env: []string{offline}},
 			"--resume", testConversation, "--model", "opus", "--effort", "max"),

@@ -175,13 +175,14 @@ function. A command that none of them defines runs in `$SHELL` from its PATH:
 | `omp` | `COMMAND --resume ID` |
 | `agy` | `COMMAND --conversation ID --model M` |
 
-If the agent exits with an error, as when the network is not up yet, the
-launcher says so and waits: Enter tries again, and Ctrl-C leaves a shell. Until
-you press Ctrl-C, Rex keeps the record, so the next restart tries again too.
+If the agent exits with an error, the launcher says so and waits: Enter tries
+again, and Ctrl-C leaves a shell. Until you press Ctrl-C, Rex keeps the record,
+so the next restart tries again too.
 
-agy does not exit without a network: it shows its sign-in screen, although you
-are signed in. So a resume, or a launch with `--conversation`, first waits with
-`curl` until Google's sign-in server answers. Ctrl-C starts agy without waiting.
+Without a network, agy shows its sign-in screen and Codex signed in with ChatGPT
+exits with an error. So resuming either, with any account, first waits with
+`curl` until Google's sign-in server or `chatgpt.com` answers. Ctrl-C starts the
+agent without waiting.
 
 To launch an executable that is not the PATH `codex`, `claude`, `omp`, or
 `agy`, set `REXURRECT_CODEX`, `REXURRECT_CLAUDE`, `REXURRECT_OMP`, or
